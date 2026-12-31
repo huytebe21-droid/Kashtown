@@ -166,7 +166,7 @@ class MainActivity : Activity() {
                 row.addView(tile,LinearLayout.LayoutParams(0,-1,1f))
                 val box=FrameLayout(this).apply { background=glass(false) }
                 tile.addView(box,LinearLayout.LayoutParams(side,side))
-                box.addView(ImageView(this).apply { setImageDrawable(app.loadIcon(packageManager)); colorFilter=android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix().apply { setSaturation(0f) }); scaleType=ImageView.ScaleType.FIT_CENTER },FrameLayout.LayoutParams(p(100),p(100),Gravity.CENTER))
+                box.addView(appSymbol(app),FrameLayout.LayoutParams(p(100),p(100),Gravity.CENTER))
                 tile.addView(label(app.loadLabel(packageManager),23).apply { setPadding(p(6),p(12),p(6),0) },LinearLayout.LayoutParams(-1,-2))
                 tile.setOnFocusChangeListener { v,f ->
                     box.background=glass(false)
@@ -204,6 +204,50 @@ class MainActivity : Activity() {
         setContentView(root)
         val index=visibleApps.indexOfFirst { it.activityInfo.packageName==focus }
         (tiles.getOrNull(index) ?: tiles.firstOrNull() ?: controls.first()).requestFocus()
+    }
+    private fun appSymbol(app:ResolveInfo):View {
+        val name=(app.activityInfo.packageName+" "+app.loadLabel(packageManager)).lowercase()
+        val kind=when {
+            "youtube" in name -> "youtube"
+            "lampa" in name -> "lampa"
+            "happ" in name -> "shield"
+            "kinopoisk" in name || "кинопоиск" in name -> "kino"
+            "vimu" in name -> "play"
+            "rustore" in name || "appstore" in name -> "store"
+            "vk видео" in name || "vkvideo" in name -> "vk"
+            "ivi" in name || "иви" in name -> "ivi"
+            else -> ""
+        }
+        if(kind.isEmpty()) return ImageView(this).apply {
+            setImageDrawable(app.loadIcon(packageManager))
+            colorFilter=android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix().apply { setSaturation(0f) })
+            scaleType=ImageView.ScaleType.FIT_CENTER
+        }
+        return object:View(this) {
+            private val pen=android.graphics.Paint(3)
+            override fun onDraw(c:android.graphics.Canvas) {
+                super.onDraw(c); c.save(); c.scale(width/100f,height/100f)
+                pen.color=0xFFEAF4FF.toInt(); pen.strokeWidth=5f
+                pen.strokeCap=android.graphics.Paint.Cap.ROUND; pen.strokeJoin=android.graphics.Paint.Join.ROUND
+                pen.style=android.graphics.Paint.Style.STROKE
+                fun path(vararg xy:Float) {
+                    val q=android.graphics.Path(); q.moveTo(xy[0],xy[1])
+                    for(i in 2 until xy.size step 2) q.lineTo(xy[i],xy[i+1])
+                    c.drawPath(q,pen)
+                }
+                when(kind) {
+                    "youtube" -> { c.drawRoundRect(12f,25f,88f,75f,15f,15f,pen); path(43f,37f,63f,50f,43f,63f,43f,37f) }
+                    "lampa" -> { c.drawCircle(50f,38f,22f,pen); path(34f,54f,40f,66f,60f,66f,66f,54f); c.drawLine(41f,76f,59f,76f,pen); c.drawLine(46f,84f,54f,84f,pen) }
+                    "shield" -> { path(50f,12f,80f,24f,77f,58f,65f,76f,50f,86f,35f,76f,23f,58f,20f,24f,50f,12f); path(36f,48f,46f,59f,65f,38f) }
+                    "kino" -> { c.drawLine(30f,20f,30f,80f,pen); path(68f,20f,31f,50f,72f,80f); c.drawLine(49f,18f,49f,32f,pen) }
+                    "play" -> { c.drawCircle(50f,50f,34f,pen); path(42f,32f,68f,50f,42f,68f,42f,32f) }
+                    "store" -> { c.drawRoundRect(23f,34f,77f,83f,8f,8f,pen); c.drawArc(37f,16f,63f,49f,180f,180f,false,pen) }
+                    "vk" -> { path(15f,30f,31f,65f,43f,72f,43f,30f); path(43f,52f,65f,30f); path(43f,52f,75f,73f) }
+                    "ivi" -> { c.drawLine(22f,36f,22f,72f,pen); c.drawCircle(22f,23f,2f,pen); path(36f,36f,50f,72f,64f,36f); c.drawLine(78f,36f,78f,72f,pen); c.drawCircle(78f,23f,2f,pen) }
+                }
+                c.restore()
+            }
+        }
     }
     private fun control(parent:LinearLayout,name:String,action:()->Unit) {
         val v=object: View(this) {
