@@ -206,7 +206,16 @@ internal object LogoArt {
         foregroundIds[pkg]?.let { id ->
             BitmapFactory.decodeResource(context.resources,id,BitmapFactory.Options().apply {inScaled=false;inPreferredConfig=Bitmap.Config.ARGB_8888})?.let { return it }
         }
-        val original=app.loadIcon(context.packageManager)
+        val pm=context.packageManager
+        // Ask Android for the sharpest available launcher resource, even on a
+        // TV where the configured logical density is below the panel resolution.
+        val original=try {
+            val iconRes=app.getIconResource()
+            if(iconRes==0)app.loadIcon(pm) else {
+                val resourcePackage=app.resolvePackageName ?: app.activityInfo.packageName
+                pm.getResourcesForApplication(resourcePackage).getDrawableForDensity(iconRes,640,null)
+            }
+        } catch(e:Exception) {app.loadIcon(pm)}
         // Keep the full adaptive artwork if the foreground cannot stand on its own.
         if(original is android.graphics.drawable.AdaptiveIconDrawable) {
             val layer=draw(original.foreground)
