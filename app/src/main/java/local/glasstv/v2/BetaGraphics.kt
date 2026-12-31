@@ -213,7 +213,7 @@ internal object LogoArt {
             val iconRes=app.getIconResource()
             if(iconRes==0)app.loadIcon(pm) else {
                 val resourcePackage=app.resolvePackageName ?: app.activityInfo.packageName
-                pm.getResourcesForApplication(resourcePackage).getDrawableForDensity(iconRes,640,null)
+                pm.getResourcesForApplication(resourcePackage).getDrawableForDensity(iconRes,640,null) ?: app.loadIcon(pm)
             }
         } catch(e:Exception) {app.loadIcon(pm)}
         // Keep the full adaptive artwork if the foreground cannot stand on its own.
