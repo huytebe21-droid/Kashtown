@@ -227,7 +227,7 @@ class MainActivity : Activity() {
         val rowHeight=if(allApps)158 else 187
         val top=if(allApps)15 else maxOf(15,264-(rows-1)*rowHeight)
         val height=maxOf(475,top+rows*rowHeight+if(allApps)24 else 12)
-        scroll.addView(grid,ScrollView.LayoutParams(-1,p(height)))
+        scroll.addView(grid,FrameLayout.LayoutParams(-1,p(height)))
         val cell=(1176f-gap*(cols-1))/cols
         list.forEachIndexed { index,app ->
             val cx=8f+cell/2+(index%cols)*(cell+gap)
