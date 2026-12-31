@@ -2,7 +2,7 @@ name: Build GLASS TV
 
 on:
   push:
-    branches: [main]
+    branches: [main, alpha3-ui]
   workflow_dispatch:
 
 permissions:
@@ -27,10 +27,28 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
 
+      - name: Restore private signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.GLASS_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.GLASS_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ]; then
+            mkdir -p "$HOME/.android"
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$HOME/.android/debug.keystore"
+            chmod 600 "$HOME/.android/debug.keystore"
+            echo "GLASS_SIGNING=stable" >> "$GITHUB_ENV"
+          else
+            echo "::error::Permanent signing secrets missing."
+            exit 1
+            echo "GLASS_SIGNING=temporary" >> "$GITHUB_ENV"
+          fi
+
       - run: gradle :app:assembleDebug --no-daemon
+        env:
+          GLASS_KEYSTORE_PASSWORD: ${{ secrets.GLASS_KEYSTORE_PASSWORD }}
 
       - uses: actions/upload-artifact@v4
         with:
-          name: GLASS-TV-2-alpha2
+          name: GLASS-TV-2-alpha4-${{ env.GLASS_SIGNING }}
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
