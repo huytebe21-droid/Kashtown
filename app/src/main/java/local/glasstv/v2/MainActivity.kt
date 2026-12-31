@@ -102,7 +102,7 @@ class MainActivity : Activity() {
                 focusTarget?.getLocationInWindow(a); root.getLocationInWindow(b)
                 targetX=(a[0]-b[0]).toFloat(); targetY=(a[1]-b[1]).toFloat()
                 velocityX+=(targetX-focusX)*220f*dt; velocityY+=(targetY-focusY)*220f*dt
-                val damping=kotlin.math.exp((-25f*dt).toDouble()).toFloat()
+                val damping=kotlin.math.exp((-16f*dt).toDouble()).toFloat()
                 velocityX*=damping; velocityY*=damping
                 focusX+=velocityX*dt; focusY+=velocityY*dt
                 frame.translationX=focusX; frame.translationY=focusY
@@ -125,10 +125,10 @@ class MainActivity : Activity() {
     }
     private fun glass(f:Boolean) = GradientDrawable(
         GradientDrawable.Orientation.TL_BR,
-        if(f) intArrayOf(0x66FFFFFF,0x22FFFFFF) else intArrayOf(0x30FFFFFF,0x0CFFFFFF)
+        if(f) intArrayOf(0x30FFFFFF,0x10FFFFFF) else intArrayOf(0x18FFFFFF,0x05FFFFFF)
     ).apply {
         cornerRadius=p(30).toFloat()
-        setStroke(p(if(f) 3 else 1),if(f) Color.WHITE else 0x44FFFFFF)
+        setStroke(p(1),if(f) 0xCCFFFFFF.toInt() else 0x44FFFFFF)
     }
     override fun onCreate(state:Bundle?) {
         super.onCreate(state)
@@ -146,7 +146,7 @@ class MainActivity : Activity() {
             .distinctBy { it.activityInfo.packageName }
             .sortedWith(compareBy<ResolveInfo> { order.indexOf(it.activityInfo.packageName).let { n -> if(n<0) Int.MAX_VALUE else n } }.thenBy { it.loadLabel(packageManager).toString().lowercase() }))
     }
-    private fun home(focus:String?=null) {
+    private fun home(focus:String?=null, tabFocus:Boolean=false) {
         val dm=resources.displayMetrics
         scale=minOf(dm.widthPixels/1920f,dm.heightPixels/1080f)
         loadApps(); tiles.clear(); controls.clear()
@@ -190,17 +190,17 @@ class MainActivity : Activity() {
         listOf("Избранное","Все приложения").forEachIndexed { i,name ->
             val tab=label(name,25).apply { id=View.generateViewId(); isFocusable=true; isClickable=true; background=glass(allApps==(i==1)) }
             tabs.addView(tab,LinearLayout.LayoutParams(p(260),p(58)).apply { rightMargin=p(16) })
-            tab.setOnFocusChangeListener { _,f -> tab.background=glass(f || allApps==(i==1)) }
-            tab.setOnClickListener { allApps=i==1; home() }
+            tab.setOnFocusChangeListener { _,f -> tab.background=glass(f); tab.alpha=if(f || allApps==(i==1)) 1f else .65f }
+            tab.setOnClickListener { allApps=i==1; home(tabFocus=true) }
             controls.add(tab)
         }
-        val scroll=ScrollView(this).apply { isFocusable=false; isVerticalScrollBarEnabled=false; clipChildren=true; clipToPadding=true }
+        val scroll=ScrollView(this).apply { isVerticalFadingEdgeEnabled=true; setFadingEdgeLength(p(64)); isFocusable=false; isVerticalScrollBarEnabled=false; clipChildren=true; clipToPadding=true }
         body.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
         val grid=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; clipChildren=false; clipToPadding=false; setPadding(0,p(24),0,p(24)) }
         scroll.addView(grid)
         val side=p(154)
         tracking=false; focusTarget=null
-        focusFrame=View(this).apply { visibility=View.INVISIBLE; isFocusable=false; isClickable=false; background=GradientDrawable().apply { cornerRadius=p(30).toFloat(); setColor(Color.TRANSPARENT); setStroke(p(3),Color.WHITE) } }
+        focusFrame=View(this).apply { visibility=View.INVISIBLE; isFocusable=false; isClickable=false; background=GradientDrawable().apply { cornerRadius=p(30).toFloat(); setColor(Color.TRANSPARENT); setStroke(p(1),0xDDFFFFFF.toInt()) } }
         root.addView(focusFrame,FrameLayout.LayoutParams(side,side))
         scroll.setOnScrollChangeListener { _,_,_,_,_ -> focusTarget?.let { followFocus(it,root) } }
         visibleApps.chunked(cols).forEach { group ->
@@ -215,12 +215,20 @@ class MainActivity : Activity() {
                 row.addView(tile,LinearLayout.LayoutParams(0,-1,1f))
                 val box=FrameLayout(this).apply { background=glass(false) }
                 tile.addView(box,LinearLayout.LayoutParams(side,side))
-                box.addView(appSymbol(app),FrameLayout.LayoutParams(p(100),p(100),Gravity.CENTER))
+                val symbol=appSymbol(app)
+                box.addView(symbol,FrameLayout.LayoutParams(p(100),p(100),Gravity.CENTER))
                 tile.addView(label(app.loadLabel(packageManager),23).apply { setPadding(p(6),p(12),p(6),0) },LinearLayout.LayoutParams(-1,-2))
                 tile.setOnFocusChangeListener { v,f ->
-                    box.background=glass(false)
+                    box.background=glass(f)
+                    val from=(symbol.tag as? Float) ?: 0f
+                    (symbol.getTag(android.R.id.custom) as? android.animation.ValueAnimator)?.cancel()
+                    val animator=android.animation.ValueAnimator.ofFloat(from,if(f) 1f else 0f).apply {
+                        duration=300
+                        addUpdateListener { val sat=it.animatedValue as Float; symbol.tag=sat; symbol.colorFilter=android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix().apply { setSaturation(sat) }) }
+                    }
+                    symbol.setTag(android.R.id.custom,animator); animator.start()
                     if(f) box.post { if(v.hasFocus()) followFocus(box,root) } else if(focusTarget===box) { box.post { if(focusTarget===box && !v.hasFocus()) { focusTarget=null; focusFrame.visibility=View.INVISIBLE } } }
-                    v.animate().scaleX(if(f) 1.025f else 1f).scaleY(if(f) 1.07f else 1f).setDuration(if(f) 350 else 400).setInterpolator(android.view.animation.DecelerateInterpolator(1.8f)).start()
+                    v.animate().scaleX(if(f) 1.025f else 1f).scaleY(if(f) 1.07f else 1f).setDuration(if(f) 350 else 400).setInterpolator(android.view.animation.OvershootInterpolator(1.3f)).start()
                     v.translationZ=if(f) p(8).toFloat() else 0f
                 }
                 tile.setOnClickListener {
@@ -238,65 +246,35 @@ class MainActivity : Activity() {
             }
             repeat(cols-group.size) { row.addView(View(this),LinearLayout.LayoutParams(0,1,1f)) }
         }
-        controls.forEachIndexed { i,v ->
-            v.nextFocusLeftId=controls[(i-1).coerceAtLeast(0)].id
-            v.nextFocusRightId=controls[(i+1).coerceAtMost(controls.lastIndex)].id
+        val headerControls=controls.take(3)
+        val tabControls=controls.drop(3)
+        headerControls.forEachIndexed { i,v ->
+            v.nextFocusLeftId=headerControls[(i-1).coerceAtLeast(0)].id
+            v.nextFocusRightId=headerControls[(i+1).coerceAtMost(2)].id
             v.nextFocusUpId=v.id
-            v.nextFocusDownId=tiles.getOrNull((cols-controls.size+i).coerceAtMost(tiles.lastIndex))?.id ?: v.id
+            v.nextFocusDownId=tabControls[1].id
+        }
+        tabControls.forEachIndexed { i,v ->
+            v.nextFocusLeftId=tabControls[(i-1).coerceAtLeast(0)].id
+            v.nextFocusRightId=tabControls[(i+1).coerceAtMost(1)].id
+            v.nextFocusUpId=headerControls[0].id
+            v.nextFocusDownId=tiles.getOrNull(if(i==0) 0 else minOf(2,tiles.lastIndex))?.id ?: v.id
         }
         tiles.forEachIndexed { i,v ->
             v.nextFocusLeftId=tiles[if(i%cols>0) i-1 else i].id
             v.nextFocusRightId=tiles[if(i%cols<cols-1 && i+1<tiles.size) i+1 else i].id
-            v.nextFocusUpId=if(i>=cols) tiles[i-cols].id else controls[(i-cols+controls.size).coerceIn(0,controls.lastIndex)].id
+            v.nextFocusUpId=if(i>=cols) tiles[i-cols].id else tabControls[if(i%cols<2) 0 else 1].id
             v.nextFocusDownId=tiles[if(i+cols<tiles.size) i+cols else if(i/cols<tiles.lastIndex/cols) tiles.lastIndex else i].id
         }
         setContentView(root)
         val index=visibleApps.indexOfFirst { it.activityInfo.packageName==focus }
-        (tiles.getOrNull(index) ?: tiles.firstOrNull() ?: controls.first()).requestFocus()
+        (if(tabFocus) tabControls[if(allApps) 1 else 0] else tiles.getOrNull(index) ?: tiles.firstOrNull() ?: tabControls[0]).requestFocus()
     }
-    private fun appSymbol(app:ResolveInfo):View {
-        val name=(app.activityInfo.packageName+" "+app.loadLabel(packageManager)).lowercase()
-        val kind=when {
-            "youtube" in name -> "youtube"
-            "lampa" in name -> "lampa"
-            "happ" in name -> "shield"
-            "kinopoisk" in name || "кинопоиск" in name -> "kino"
-            "vimu" in name -> "play"
-            "rustore" in name || "appstore" in name -> "store"
-            "vk видео" in name || "vkvideo" in name -> "vk"
-            "ivi" in name || "иви" in name -> "ivi"
-            else -> ""
-        }
-        if(kind.isEmpty()) return ImageView(this).apply {
-            setImageDrawable(app.loadIcon(packageManager))
-            colorFilter=android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix().apply { setSaturation(0f) })
-            scaleType=ImageView.ScaleType.FIT_CENTER
-        }
-        return object:View(this) {
-            private val pen=android.graphics.Paint(3)
-            override fun onDraw(c:android.graphics.Canvas) {
-                super.onDraw(c); c.save(); c.scale(width/100f,height/100f)
-                pen.color=0xFFEAF4FF.toInt(); pen.strokeWidth=5f
-                pen.strokeCap=android.graphics.Paint.Cap.ROUND; pen.strokeJoin=android.graphics.Paint.Join.ROUND
-                pen.style=android.graphics.Paint.Style.STROKE
-                fun path(vararg xy:Float) {
-                    val q=android.graphics.Path(); q.moveTo(xy[0],xy[1])
-                    for(i in 2 until xy.size step 2) q.lineTo(xy[i],xy[i+1])
-                    c.drawPath(q,pen)
-                }
-                when(kind) {
-                    "youtube" -> { c.drawRoundRect(12f,25f,88f,75f,15f,15f,pen); path(43f,37f,63f,50f,43f,63f,43f,37f) }
-                    "lampa" -> { c.drawCircle(50f,38f,22f,pen); path(34f,54f,40f,66f,60f,66f,66f,54f); c.drawLine(41f,76f,59f,76f,pen); c.drawLine(46f,84f,54f,84f,pen) }
-                    "shield" -> { path(50f,12f,80f,24f,77f,58f,65f,76f,50f,86f,35f,76f,23f,58f,20f,24f,50f,12f); path(36f,48f,46f,59f,65f,38f) }
-                    "kino" -> { c.drawLine(30f,20f,30f,80f,pen); path(68f,20f,31f,50f,72f,80f); c.drawLine(49f,18f,49f,32f,pen) }
-                    "play" -> { c.drawCircle(50f,50f,34f,pen); path(42f,32f,68f,50f,42f,68f,42f,32f) }
-                    "store" -> { c.drawRoundRect(23f,34f,77f,83f,8f,8f,pen); c.drawArc(37f,16f,63f,49f,180f,180f,false,pen) }
-                    "vk" -> { path(15f,30f,31f,65f,43f,72f,43f,30f); path(43f,52f,65f,30f); path(43f,52f,75f,73f) }
-                    "ivi" -> { c.drawLine(22f,36f,22f,72f,pen); c.drawCircle(22f,23f,2f,pen); path(36f,36f,50f,72f,64f,36f); c.drawLine(78f,36f,78f,72f,pen); c.drawCircle(78f,23f,2f,pen) }
-                }
-                c.restore()
-            }
-        }
+    private fun appSymbol(app:ResolveInfo):ImageView = ImageView(this).apply {
+        val original=app.loadIcon(packageManager)
+        setImageDrawable(if(original is android.graphics.drawable.AdaptiveIconDrawable) original.foreground else original)
+        colorFilter=android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix().apply { setSaturation(0f) })
+        scaleType=ImageView.ScaleType.FIT_CENTER
     }
     private fun control(parent:LinearLayout,name:String,action:()->Unit) {
         val v=object: View(this) {
