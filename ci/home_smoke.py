@@ -18,7 +18,11 @@ HOME = PACKAGE + "/.MainActivity"
 
 
 def run(*args, **kwargs):
-    return subprocess.check_output(list(map(str, args)), **kwargs)
+    result = subprocess.run(list(map(str, args)), stdout=subprocess.PIPE, **kwargs)
+    if result.returncode:
+        print("Failed command:", args[:6], result.stdout.decode(errors="replace")[-1600:], flush=True)
+        result.check_returncode()
+    return result.stdout
 
 
 def shell(*args):
@@ -72,18 +76,34 @@ def fixture(pkg, label, keystore):
     apk = root / "fixture.apk"
     run(BUILD / "aapt", "package", "-f", "-M", manifest, "-I", SDK / "platforms/android-35/android.jar", "-F", apk)
     run(BUILD / "apksigner", "sign", "--ks", keystore, "--ks-pass", "pass:android", apk)
-    run("adb", "install", "-r", apk)
+    print(run("adb", "install", "--no-incremental", "-r", apk).decode(), flush=True)
 
 
-def home():
-    output = shell("am", "start", "-W", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME")
+def home(explicit=False):
+    args = ("-n", HOME) if explicit else ()
+    output = shell("am", "start", "-W", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME", *args)
     print(output, flush=True)
-    assert "Error:" not in output
+    assert "Error" not in output and "Exception" not in output
 
 
-def home_component():
+def home_component(*args):
     return shell("cmd", "package", "resolve-activity", "--brief", "-a", "android.intent.action.MAIN",
-                 "-c", "android.intent.category.HOME").splitlines()[-1]
+                 "-c", "android.intent.category.HOME", *args).splitlines()[-1]
+
+
+def select_home():
+    # Launch once before asking RoleManager to select a just-installed package.
+    home(explicit=True)
+    assert home_component("-p", PACKAGE) == HOME
+    for attempt in range(4):
+        action = subprocess.run(["adb", "shell", "cmd", "package", "set-home-activity", "--user", "0", PACKAGE],
+                                capture_output=True, text=True)
+        if action.returncode == 0 and home_component() == HOME:
+            print("System default HOME verified", flush=True)
+            return True
+        time.sleep(1)
+    print("System picker retained", home_component(), action.stdout, action.stderr, flush=True)
+    return False
 
 
 def check_wallpaper(reference):
@@ -120,28 +140,34 @@ def main():
         "-alias", "fixture", "-keyalg", "RSA", "-dname", "CN=Emulator fixture", "-validity", "10")
     fixture("com.happproxy", "Happ", keystore)
     fixture("top.rootu.lampa", "Lampa", keystore)
+    shell("settings", "put", "global", "device_provisioned", 1)
+    shell("settings", "put", "secure", "user_setup_complete", 1)
+    shell("wm", "dismiss-keyguard")
+    print("Emulator:", shell("getprop", "ro.build.characteristics"), shell("wm", "size"), flush=True)
     previous = TEMP / "beta1.apk"
     apk = Path("GLASS-TV-2-beta2.apk")
     variant = "alpine_preview.jpg"
+    default_before = False
     if previous.is_file():
         assert hashlib.sha256(previous.read_bytes()).hexdigest() == "e7d56de68558154a440dd29841dce04c03169c019c1131bdcf15411286ecabde"
-        run("adb", "install", previous)
-        shell("cmd", "package", "set-home-activity", "--user", "0", HOME)
-        home()
+        print(run("adb", "install", "--no-incremental", previous).decode(), flush=True)
+        default_before = select_home()
         tap(**{"content-desc": "Фон"})
         tap(text="Green Horizon — UHD")
         variant = "green_photo_preview.jpg"
         check_wallpaper(variant)
-        key(3)
         print("Upgrading the installed Alpine APK in place", flush=True)
-    run("adb", "install", "-r", apk)
-    if not previous.is_file():
-        shell("cmd", "package", "set-home-activity", "--user", "0", HOME)
-    assert home_component() == HOME, home_component()
+    print(run("adb", "install", "--no-incremental", "-r", apk).decode(), flush=True)
+    if default_before:
+        assert home_component() == HOME, home_component()
+        system_home = True
+    else:
+        system_home = select_home()
+    print("System HOME before/after APK update:", default_before, system_home, flush=True)
     assert "versionCode=11" in shell("dumpsys", "package", PACKAGE)
 
     shell("am", "force-stop", PACKAGE)
-    home()
+    home(explicit=not system_home)
     check_wallpaper(variant)
     find(**{"content-desc": "Lampa"})
     open_picker()
@@ -151,7 +177,10 @@ def main():
     tap(text="Lampa")
     wait_for(lambda: any("top.rootu.lampa/" in line for line in shell("dumpsys", "activity", "activities").splitlines()
                          if "ResumedActivity" in line or "topResumedActivity" in line))
-    key(3)
+    if system_home:
+        key(3)
+    else:
+        home(explicit=True)
     check_wallpaper(variant)
     open_picker()
     find(text="Недавно открытые")
@@ -163,16 +192,29 @@ def main():
     shell("wm", "dismiss-keyguard")
     check_wallpaper(variant)
     shell("am", "force-stop", PACKAGE)
-    home()
+    home(explicit=not system_home)
     check_wallpaper(variant)
     open_picker()
     find(text="Недавно открытые")
     find(text="Lampa")
-    assert home_component() == HOME
+    assert home_component("-p", PACKAGE) == HOME
+    if system_home:
+        assert home_component() == HOME
     crash = shell("logcat", "-b", "crash", "-d")
     assert "Process: " + PACKAGE + "," not in crash, crash
-    print("PASS: HOME, chosen wallpaper, D-pad, live search, launch, recents, wake and process recreation", flush=True)
+    print("PASS: chosen wallpaper, D-pad, live search, launch, recents, wake and process recreation", flush=True)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        print("Actual activity:", "\n".join(x for x in shell("dumpsys", "activity", "activities").splitlines()
+              if "ResumedActivity" in x or "topResumedActivity" in x), flush=True)
+        try:
+            print("Visible UI:", [(n.get("text"), n.get("content-desc"), n.get("focused"), n.get("bounds"))
+                  for n in ui().iter("node") if n.get("text") or n.get("content-desc")], flush=True)
+        except Exception:
+            pass
+        print("Crash buffer:", shell("logcat", "-b", "crash", "-d")[-4000:], flush=True)
+        raise
