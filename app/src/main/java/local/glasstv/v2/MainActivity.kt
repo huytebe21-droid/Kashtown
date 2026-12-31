@@ -35,6 +35,17 @@ class MainActivity : Activity() {
     private var tracking=false
     private var focusTarget: View?=null
     private val cols = 8
+    private var vpnIcon:View?=null
+    private val vpnHandler=android.os.Handler(android.os.Looper.getMainLooper())
+    private fun vpnActive():Boolean = try {
+        val cm=getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        cm.allNetworks.any { cm.getNetworkCapabilities(it)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)==true }
+    } catch(e:Exception) { false }
+    private val vpnRefresh=object:Runnable {
+        override fun run() { vpnIcon?.invalidate(); vpnHandler.postDelayed(this,2000) }
+    }
+    override fun onResume() { super.onResume(); vpnHandler.removeCallbacks(vpnRefresh); vpnHandler.post(vpnRefresh) }
+    override fun onPause() { vpnHandler.removeCallbacks(vpnRefresh); super.onPause() }
     private fun followFocus(box:View,root:FrameLayout) {
         focusTarget=box
         val a=IntArray(2); val b=IntArray(2)
@@ -268,7 +279,7 @@ class MainActivity : Activity() {
                         path.moveTo(0f,-12f); path.lineTo(10f,-8f); path.lineTo(9f,3f)
                         path.quadTo(7f,9f,0f,13f); path.quadTo(-7f,9f,-9f,3f)
                         path.lineTo(-10f,-8f); path.close(); c.drawPath(path,pen)
-                        c.drawLine(-4f,0f,-1f,3f,pen); c.drawLine(-1f,3f,5f,-4f,pen)
+                        if(vpnActive()) { pen.color=0xFF75E5B1.toInt(); c.drawLine(-4f,0f,-1f,3f,pen); c.drawLine(-1f,3f,5f,-4f,pen) } else { pen.color=0xFFB0BBCB.toInt(); c.drawLine(-4f,0f,4f,0f,pen) }
                     }
                     "Фон" -> {
                         c.drawRoundRect(-12f,-10f,12f,10f,3f,3f,pen)
@@ -293,6 +304,7 @@ class MainActivity : Activity() {
         parent.addView(v,LinearLayout.LayoutParams(p(76),p(76)).apply { leftMargin=p(16) })
         v.setOnFocusChangeListener { _,f -> v.background=glass(f) }
         v.setOnClickListener { action() }; controls.add(v)
+        if(name=="VPN") vpnIcon=v
     }
     private fun launch(app:ResolveInfo) {
         try {
