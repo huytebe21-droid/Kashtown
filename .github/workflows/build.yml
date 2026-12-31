@@ -2,57 +2,91 @@ name: Build GLASS TV
 
 on:
   push:
-    branches: [beta1-green-horizon, beta1-hd, beta1-fhd, beta1-uhd, beta1-alpine]
+    branches: [beta2-alpine]
   workflow_dispatch:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   apk:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
-
-      - name: Restore private signing key
+      - name: Build with the existing GLASS TV signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.GLASS_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.GLASS_KEYSTORE_PASSWORD }}
-        run: |
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ]; then
-            mkdir -p "$HOME/.android"
-            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$HOME/.android/debug.keystore"
-            chmod 600 "$HOME/.android/debug.keystore"
-            echo "GLASS_SIGNING=stable" >> "$GITHUB_ENV"
-          else
-            echo "::error::Permanent signing secrets missing."
-            exit 1
-          fi
-
-      - run: gradle :app:assembleDebug --no-daemon
-        env:
           GLASS_KEYSTORE_PASSWORD: ${{ secrets.GLASS_KEYSTORE_PASSWORD }}
-
-      - name: Verify APK signature
         run: |
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs app/build/outputs/apk/debug/app-debug.apk
-
+          set -euo pipefail
+          test -n "$KEYSTORE_BASE64" && test -n "$GLASS_KEYSTORE_PASSWORD"
+          umask 077
+          mkdir -p "$HOME/.android"
+          printf %s "$KEYSTORE_BASE64" | base64 --decode > "$HOME/.android/debug.keystore"
+          trap 'rm -f "$HOME/.android/debug.keystore"' EXIT
+          gradle :app:assembleRelease --no-daemon
+      - name: Verify the APK and the Alpine signing certificate
+        run: |
+          set -euo pipefail
+          apk=GLASS-TV-2-beta2.apk
+          cp app/build/outputs/apk/release/app-release.apk "$apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$apk" | tee "$RUNNER_TEMP/signature.txt"
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 6aaf91ad4a4e80a2a59743ef12f7e89bef269d8164e7c52553413878002bfed4' "$RUNNER_TEMP/signature.txt"
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -p 4 "$apk"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | head -1 > "$RUNNER_TEMP/package.txt" || test -s "$RUNNER_TEMP/package.txt"
+          grep -F "name='local.glasstv.v2' versionCode='11' versionName='2.0-beta2-alpine'" "$RUNNER_TEMP/package.txt"
+          sha256sum "$apk"
       - uses: actions/upload-artifact@v4
         with:
-          name: GLASS-TV-2-beta1-alpine-${{ env.GLASS_SIGNING }}
-          path: app/build/outputs/apk/debug/*.apk
+          name: GLASS-TV-2-beta2
+          path: GLASS-TV-2-beta2.apk
           if-no-files-found: error
 
+  smoke:
+    needs: apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: GLASS-TV-2-beta2
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+      - name: Prepare the previous Alpine APK when its artifact is available
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18322550956/zip" > "$RUNNER_TEMP/alpine.zip"; then
+            unzip -p "$RUNNER_TEMP/alpine.zip" '*.apk' > "$RUNNER_TEMP/beta1.apk"
+            echo "e7d56de68558154a440dd29841dce04c03169c019c1131bdcf15411286ecabde  $RUNNER_TEMP/beta1.apk" | sha256sum -c -
+          fi
+      - name: Enable hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - run: python3 -m venv "$RUNNER_TEMP/test-env" && "$RUNNER_TEMP/test-env/bin/pip" install Pillow
+      - name: Android 14 launch, upgrade, D-pad and wake checks
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -skin 1920x1080
+          disable-animations: true
+          script: |
+            "$RUNNER_TEMP/test-env/bin/python" ci/home_smoke.py

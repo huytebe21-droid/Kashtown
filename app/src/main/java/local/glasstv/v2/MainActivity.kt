@@ -4,7 +4,11 @@ import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
-import android.content.pm.ResolveInfo
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
+import android.net.Uri
+import android.os.Build
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
@@ -30,6 +34,30 @@ class MainActivity : Activity() {
     private var nativeBackdrop:NativeWallpaper?=null
     private var nativeWidth=0
     private var stopped=false
+    private var nativeImage: Bitmap? = null
+    private var needsDetail = false
+    private var wallpaperTask: java.util.concurrent.Future<*>? = null
+    private val catalogWorker = Executors.newSingleThreadExecutor()
+    private val iconLoader by lazy { IconLoader(applicationContext) }
+    private var catalog = emptyList<HomeApp>()
+    private var appsReady = false
+    private var scanRunning = false
+    private var scanNeeded = true
+    private var graphicsChanged = false
+    private var userNavigated = false
+    private var picker: QuickLaunch? = null
+    private val scanSoon = Runnable { if (!stopped) refreshApps() }
+    private val packagesChanged = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_PACKAGE_REMOVED && intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return
+            iconLoader.nextGrid()
+            iconLoader.invalidatePackage(intent.data?.schemeSpecificPart)
+            graphicsChanged = true
+            scanNeeded = true
+            handler.removeCallbacks(scanSoon)
+            if (!stopped) handler.postDelayed(scanSoon, 180)
+        }
+    }
     private lateinit var weatherCity:TextView
     private lateinit var weatherTemp:TextView
     private lateinit var weatherCondition:TextView
@@ -42,15 +70,13 @@ class MainActivity : Activity() {
     private val headerControls=mutableListOf<View>()
     private val tabs=mutableListOf<TextView>()
     private val tileViews=mutableListOf<Tile>()
-    private val apps=mutableListOf<ResolveInfo>()
-    private val icons=mutableMapOf<String,Bitmap>()
-    private val rasterIcons=mutableMapOf<Pair<String,Int>,Bitmap>()
+    private val apps=mutableListOf<HomeApp>()
     private var allApps=false
     private var moving:String?=null
     private var focusFav:String?=null
     private var focusAll:String?=null
     private var unit=1f
-    private var wallpaperGeneration=0
+    @Volatile private var wallpaperGeneration=0
     private var wallpaperArt:HorizonArt.Wallpaper?=null
     private var vpnIcon:View?=null
     private var vpnConnected=false
@@ -63,11 +89,11 @@ class MainActivity : Activity() {
     private val defaultOrder=listOf("com.happproxy","top.rootu.lampa","com.vk.tv",
         "com.google.android.youtube.tv","com.google.android.youtube","ru.kinopoisk.tv",
         "ru.ivi.client","ru.rutube.app.tv","ru.rutube.app","ru.rt.video.app.tv","net.gtvbox.vimuhd")
-    private data class Tile(val app:ResolveInfo,val view:FrameLayout,val box:FrameLayout,
+    private data class Tile(val app:HomeApp,val view:FrameLayout,val box:FrameLayout,
                             val logo:ImageView,val title:TextView,val cx:Float,val cy:Float,
                             val side:Float,val corner:Float)
     private fun p(n:Number)=(n.toFloat()*unit).roundToInt()
-    private fun pkg(a:ResolveInfo)=a.activityInfo.packageName
+    private fun pkg(a: HomeApp) = a.pkg
     private val columns get()=if(allApps) 8 else 6
 
     override fun onCreate(state:Bundle?) {
@@ -78,39 +104,70 @@ class MainActivity : Activity() {
         unit=minOf(dm.widthPixels/1280f,dm.heightPixels/720f)
         focusFav=prefs.getString("last_fav_focus",null)
         focusAll=prefs.getString("last_all_focus",null)
-        loadApps()
+        catalog = AppCatalog.read(prefs)
+        appsReady = catalog.isNotEmpty()
+        sortApps()
         buildHome()
         loadWallpaper()
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_ADDED)
+            addAction(Intent.ACTION_PACKAGE_REMOVED)
+            addAction(Intent.ACTION_PACKAGE_CHANGED)
+            addAction(Intent.ACTION_PACKAGE_REPLACED)
+            addDataScheme("package")
+        }
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(packagesChanged, filter, Context.RECEIVER_EXPORTED)
+        else registerReceiver(packagesChanged, filter)
     }
 
-    private fun loadApps():Boolean {
-        val old=apps.map(::pkg)
-        val order=prefs.getString("order","").orEmpty().split("|")
-        val discovered=listOf(Intent.CATEGORY_LEANBACK_LAUNCHER,Intent.CATEGORY_LAUNCHER)
-            .flatMap { category -> packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(category),0) }
-            .filter { pkg(it) !in setOf(packageName,"local.merak.home","local.glasstv.launcher","flar2.homebutton") }
-            .distinctBy(::pkg)
-        if(!prefs.contains(favoritesKey)) {
-            val initial=if(prefs.contains("hidden")) {
-                val hidden=prefs.getStringSet("hidden",emptySet()).orEmpty()
-                discovered.map(::pkg).filterNot { it in hidden }.toSet()
-            } else {
-                val available=discovered.map(::pkg).toSet()
-                defaultOrder.filter { it in available }.take(6).toSet()
+    private fun refreshApps() {
+        if (scanRunning || !scanNeeded) return
+        scanRunning = true
+        scanNeeded = false
+        catalogWorker.execute {
+            val found = try { AppCatalog.discover(applicationContext) } catch (e: RuntimeException) { null }
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                scanRunning = false
+                if (found == null) {
+                    scanNeeded = true
+                    handler.removeCallbacks(scanSoon)
+                    if (!stopped) handler.postDelayed(scanSoon, 2500)
+                    return@runOnUiThread
+                }
+                val first = !appsReady
+                val previous = apps.toList()
+                catalog = found
+                appsReady = true
+                sortApps()
+                if (first || graphicsChanged || previous != apps) {
+                    val navigation = (tabs + headerControls).firstOrNull { it.hasFocus() }
+                    val keep = (userNavigated || !first) && navigation != null
+                    rebuildGrid(if (allApps) focusAll else focusFav, keep)
+                    if (keep) navigation?.requestFocus()
+                    picker?.update(apps)
+                }
+                graphicsChanged = false
+                AppCatalog.write(prefs, found)
+                if (scanNeeded && !stopped) refreshApps()
             }
-            prefs.edit().putStringSet(favoritesKey,initial).apply()
         }
-        val favorites=favorites()
+    }
+
+    private fun sortApps() {
+        val order = prefs.getString("order", "").orEmpty().split("|").withIndex().associate { it.value to it.index }
+        if (catalog.isNotEmpty() && !prefs.contains(favoritesKey)) {
+            val packages = catalog.map(::pkg).toSet()
+            val initial = if (prefs.contains("hidden")) packages - prefs.getStringSet("hidden", emptySet()).orEmpty()
+                else defaultOrder.filter { it in packages }.take(6).toSet()
+            prefs.edit().putStringSet(favoritesKey, initial).apply()
+        }
+        val favorites = favorites()
         apps.clear()
-        apps.addAll(discovered.sortedWith(compareBy<ResolveInfo> {
-            if(pkg(it) in favorites) 0 else 1
-        }.thenBy {
-            val index=order.indexOf(pkg(it))
-            if(index>=0) index else if(pkg(it) in favorites) {
-                defaultOrder.indexOf(pkg(it)).let { n->if(n>=0) 10000+n else Int.MAX_VALUE }
-            } else Int.MAX_VALUE
-        }.thenBy { it.loadLabel(packageManager).toString().lowercase() }))
-        return old!=apps.map(::pkg)
+        apps.addAll(catalog.sortedWith(compareBy<HomeApp> { if (it.pkg in favorites) 0 else 1 }
+            .thenBy { app -> order[app.pkg] ?: defaultOrder.indexOf(app.pkg)
+                .takeIf { app.pkg in favorites && it >= 0 }?.plus(10000) ?: Int.MAX_VALUE }
+            .thenBy { it.label.lowercase() }))
     }
     private fun favorites()=prefs.getStringSet(favoritesKey,emptySet()).orEmpty()
     private fun putFavorites(value:Set<String>) {
@@ -139,11 +196,10 @@ class MainActivity : Activity() {
     }
 
     private fun buildHome() {
-        val outer=FrameLayout(this).apply {setBackgroundColor(0xFF10251B.toInt()); clipChildren=true}
-        root=FrameLayout(this).apply {setBackgroundColor(0xFF27482C.toInt());clipChildren=true}
+        val outer=FrameLayout(this).apply {setBackgroundColor(0xFF101922.toInt()); clipChildren=true}
+        root=FrameLayout(this).apply {setBackgroundColor(0xFF101922.toInt());clipChildren=true}
         outer.addView(root,FrameLayout.LayoutParams(p(1280),p(720),Gravity.CENTER))
         backdrop=ImageView(this).apply {scaleType=ImageView.ScaleType.FIT_XY;importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO}
-        root.addView(backdrop,FrameLayout.LayoutParams(-1,-1))
         // Leave wm size and density completely untouched. The physical display
         // modes are only queried to size the separate wallpaper buffer.
         nativeWidth=try {
@@ -152,9 +208,12 @@ class MainActivity : Activity() {
                 .maxOfOrNull {it.physicalWidth}?.coerceAtMost(3840) ?: p(1280)
         } catch(e:Exception) { p(1280) }
         if(nativeWidth>p(1280)) {
-            nativeBackdrop=NativeWallpaper(this,nativeWidth)
+            nativeBackdrop=NativeWallpaper(this,nativeWidth) { shown ->
+                backdrop.visibility = if (shown) View.INVISIBLE else View.VISIBLE
+            }
             root.addView(nativeBackdrop,FrameLayout.LayoutParams(-1,-1))
         }
+        root.addView(backdrop,FrameLayout.LayoutParams(-1,-1))
         scroll=ScrollView(this).apply {
             isFillViewport=false;isVerticalScrollBarEnabled=false
             isVerticalFadingEdgeEnabled=true;setFadingEdgeLength(p(20))
@@ -208,13 +267,13 @@ class MainActivity : Activity() {
         }
         control("Фон",1113) { wallpaperSettings() }
         control("Настройки",1177) { settings() }
-        listOf("Избранное","Все приложения").forEachIndexed { i,name ->
+        listOf("Избранное","Все приложения","Быстрый запуск").forEachIndexed { i,name ->
             val v=text(name,15,center=true).apply {id=View.generateViewId();isFocusable=true;isClickable=true}
-            place(root,v,if(i==0)52 else 194,155,if(i==0)132 else 172,43)
+            place(root,v,listOf(52,194,376)[i],155,if(i==0)132 else 172,43)
             val background=surface(v,22f)
             background.selected=i==0
             v.setOnFocusChangeListener { _,f -> background.focused=f; if(f)ring?.conceal() }
-            v.setOnClickListener { switchTab(i==1) }
+            v.setOnClickListener { if (i == 2) openPicker() else switchTab(i==1) }
             tabs.add(v)
         }
         setContentView(outer)
@@ -229,11 +288,17 @@ class MainActivity : Activity() {
     }
 
     private fun rebuildGrid(preferred:String?=null,tabFocus:Boolean=false) {
+        iconLoader.nextGrid()
         ring?.conceal();scroll.removeAllViews();tileViews.clear();gridGlass.clear()
         scroll.scrollTo(0,0)
-        tabs.forEachIndexed { i,t -> (t.background as? GlassSurface)?.selected=(allApps==(i==1)); t.isSelected=(allApps==(i==1)) }
+        val activeTab = if (allApps) 1 else 0
+        tabs.forEachIndexed { i,t ->
+            (t.background as? GlassSurface)?.selected = i == activeTab
+            t.isSelected = i == activeTab
+        }
         grid=FrameLayout(this).apply {clipChildren=false;clipToPadding=false;isFocusable=false}
-        val list=apps.filter {allApps || pkg(it) in favorites()}
+        val favorites = favorites()
+        val list=apps.filter {allApps || pkg(it) in favorites}
         val cols=columns
         val rows=(list.size+cols-1)/cols
         val side=if(allApps)112f else 145f
@@ -250,7 +315,7 @@ class MainActivity : Activity() {
             val tile=FrameLayout(this).apply {
                 id=View.generateViewId();isFocusable=true;isClickable=true;isLongClickable=true
                 clipChildren=false;clipToPadding=false
-                contentDescription=app.loadLabel(packageManager).toString()
+                contentDescription=app.label
                 descendantFocusability=ViewGroup.FOCUS_BLOCK_DESCENDANTS
             }
             place(grid,tile,cx-cell/2,y,cell,rowHeight-4)
@@ -258,36 +323,14 @@ class MainActivity : Activity() {
             place(tile,box,(cell-side)/2,0,side,side)
             val bg=surface(box,corner,true)
             val logoSide=p(if(allApps)67 else 86)
-            val rasterSide=(logoSide*1.08f).roundToInt().coerceAtLeast(1)
             val logo=ImageView(this).apply {
                 importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 scaleType=ImageView.ScaleType.FIT_CENTER
-                val key=pkg(app)
-                fun texture():Bitmap? {
-                    val cacheKey=key to rasterSide
-                    return rasterIcons[cacheKey] ?: try {
-                        val icon=icons[key] ?: LogoArt.load(this@MainActivity,app).also{icons[key]=it}
-                        IconRaster.render(icon,rasterSide).also{rasterIcons[cacheKey]=it}
-                    } catch(e:Exception) {null}
-                }
-                val vector=BrandArtwork.create(this@MainActivity,key,logoSide) {
-                    icons[key] ?: LogoArt.load(this@MainActivity,app).also { icons[key]=it }
-                }
-                if(vector!=null)setImageDrawable(vector)
-                else {
-                    val bitmap=texture()
-                    if(bitmap!=null) {
-                        val original=icons[key] ?: bitmap
-                        val idleKey=key to logoSide
-                        val idle=rasterIcons[idleKey] ?: IconRaster.render(original,logoSide).also {rasterIcons[idleKey]=it}
-                        setImageDrawable(ResolutionAwareIcon(idle,bitmap,logoSide))
-                    } else setImageDrawable(app.loadIcon(packageManager))
-                }
-                (drawable as? android.graphics.drawable.BitmapDrawable)?.apply {isFilterBitmap=true;setDither(true)}
+                iconLoader.bind(this, app, logoSide)
                 colorFilter=LogoArt.filters[0]
             }
             box.addView(logo,FrameLayout.LayoutParams(logoSide,logoSide,Gravity.CENTER))
-            val title=text(app.loadLabel(packageManager),if(allApps)13 else 17,center=true).apply {alpha=.90f}
+            val title=text(app.label,if(allApps)13 else 17,center=true).apply {alpha=.90f}
             place(tile,title,1,side+if(allApps)8 else 12,cell-2,if(allApps)26 else 30)
             val item=Tile(app,tile,box,logo,title,p(cx).toFloat(),p(y+side/2).toFloat(),p(side).toFloat(),p(corner).toFloat())
             tileViews.add(item)
@@ -328,12 +371,17 @@ class MainActivity : Activity() {
                         order.remove(source);order.add(target.coerceIn(0,order.size),source)
                         prefs.edit().putString("order",order.joinToString("|")).apply()
                     }
-                    moving=null;loadApps();rebuildGrid(source)
+                    moving=null;sortApps();rebuildGrid(source)
                 } else launch(app)
             }
         }
         if(list.isEmpty()) {
-            val empty=text(if(allApps)"Приложения не найдены" else "Добавьте приложения в избранное",17,center=true)
+            val message = when {
+                !appsReady -> "Загружаем приложения…"
+                allApps -> "Приложения не найдены"
+                else -> "Добавьте приложения в избранное"
+            }
+            val empty=text(message,17,center=true)
             place(grid,empty,8,330,1176,70)
         }
         ring=FocusRing(this,unit).apply {elevation=p(6).toFloat()}
@@ -375,7 +423,7 @@ class MainActivity : Activity() {
         }
         tabs.forEachIndexed {i,v ->
             v.nextFocusLeftId=tabs[(i-1).coerceAtLeast(0)].id
-            v.nextFocusRightId=tabs[(i+1).coerceAtMost(1)].id
+            v.nextFocusRightId=tabs[(i+1).coerceAtMost(tabs.lastIndex)].id
             v.nextFocusUpId=headerControls.first().id
             v.nextFocusDownId=rememberedTile()?.id ?: v.id
         }
@@ -389,6 +437,7 @@ class MainActivity : Activity() {
     }
 
     override fun dispatchKeyEvent(event:KeyEvent):Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) userNavigated = true
         // Native views still handle click and long click. Explicit directions eliminate
         // Android's geometric shortcuts between the separated header, tabs and dock.
         if(event.action==KeyEvent.ACTION_DOWN && event.keyCode in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT) {
@@ -412,7 +461,7 @@ class MainActivity : Activity() {
                     KeyEvent.KEYCODE_DPAD_UP ->headerControls.first()
                     KeyEvent.KEYCODE_DPAD_DOWN ->rememberedTile() ?: focused
                     KeyEvent.KEYCODE_DPAD_LEFT ->tabs[(ti-1).coerceAtLeast(0)]
-                    else ->tabs[(ti+1).coerceAtMost(1)]
+                    else ->tabs[(ti+1).coerceAtMost(tabs.lastIndex)]
                 }
                 hi>=0 -> when(k) {
                     KeyEvent.KEYCODE_DPAD_DOWN ->active
@@ -478,15 +527,26 @@ class MainActivity : Activity() {
         if(name=="VPN")vpnIcon=view
     }
 
-    private fun launch(app:ResolveInfo) {
-        try {
-            // Explicit component preserves the launcher activity discovered by Android.
-            val category=if(app.filter?.hasCategory(Intent.CATEGORY_LEANBACK_LAUNCHER)==true)Intent.CATEGORY_LEANBACK_LAUNCHER else Intent.CATEGORY_LAUNCHER
-            startActivity(Intent(Intent.ACTION_MAIN).addCategory(category).setClassName(pkg(app),app.activityInfo.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        } catch(e:Exception) {toast("Не удалось открыть приложение")}
+    private fun openPicker() {
+        if (picker != null) return
+        val view = QuickLaunch(this, { p(it) }, AppCatalog.recent(prefs), ::launch)
+        picker = view
+        view.show(apps) { picker = null }
     }
 
-    private fun appMenu(app:ResolveInfo) {
+    private fun launch(app: HomeApp) {
+        try {
+            startActivity(Intent(Intent.ACTION_MAIN).addCategory(app.category)
+                .setClassName(app.pkg, app.activity).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            AppCatalog.record(prefs, app)
+        } catch (e: RuntimeException) {
+            scanNeeded = true
+            refreshApps()
+            toast("Не удалось открыть приложение")
+        }
+    }
+
+    private fun appMenu(app:HomeApp) {
         val key=pkg(app);val favorite=key in favorites()
         val dialog=android.app.Dialog(this)
         val panel=LinearLayout(this).apply {
@@ -495,7 +555,7 @@ class MainActivity : Activity() {
                 cornerRadius=p(25).toFloat();setStroke(p(1),0x66FFFFFF)
             }
         }
-        val title=text(app.loadLabel(packageManager),20,true).apply {setPadding(p(13),0,p(13),0)}
+        val title=text(app.label,20,true).apply {setPadding(p(13),0,p(13),0)}
         panel.addView(title,LinearLayout.LayoutParams(-1,p(44)))
         val actions=listOf("Открыть","Переместить",if(favorite)"Убрать из избранного" else "В избранное","О приложении","Удалить")
         actions.forEachIndexed {i,name->
@@ -513,7 +573,7 @@ class MainActivity : Activity() {
                     2->{
                         val set=favorites().toMutableSet()
                         if(favorite)set.remove(key) else set.add(key)
-                        putFavorites(set);loadApps();rebuildGrid(key)
+                        putFavorites(set);sortApps();rebuildGrid(key)
                     }
                     3->safeStart(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:"+key)))
                     4->safeStart(Intent(Intent.ACTION_DELETE,android.net.Uri.parse("package:"+key)))
@@ -528,7 +588,17 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         if(moving!=null) {moving=null;toast("Перемещение отменено")}
         else if(allApps) {allApps=false;rebuildGrid(focusFav)}
-        else super.onBackPressed()
+        else (rememberedTile() ?: tabs[0]).requestFocus()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.hasCategory(Intent.CATEGORY_HOME)) {
+            moving = null
+            picker?.dismiss()
+            if (allApps) { allApps = false; rebuildGrid(focusFav) }
+            else (rememberedTile() ?: tabs[0]).requestFocus()
+        }
     }
 
     private fun wallpaperSettings() {
@@ -563,9 +633,9 @@ class MainActivity : Activity() {
                 0->wallpaperSettings()
                 1->weatherSettings()
                 2->safeStart(Intent(android.provider.Settings.ACTION_SETTINGS))
-                3->{loadApps();rebuildGrid(if(allApps)focusAll else focusFav)}
-                4->{prefs.edit().remove("order").apply();loadApps();rebuildGrid(if(allApps)focusAll else focusFav)}
-                5->{putFavorites(apps.map(::pkg).toSet());loadApps();rebuildGrid(focusFav)}
+                3->{scanNeeded = true; graphicsChanged = true; iconLoader.invalidatePackage(null); refreshApps()}
+                4->{prefs.edit().remove("order").apply();sortApps();rebuildGrid(if(allApps)focusAll else focusFav)}
+                5->{putFavorites(apps.map(::pkg).toSet());sortApps();rebuildGrid(focusFav)}
             }
         }.show()
     }
@@ -581,26 +651,19 @@ class MainActivity : Activity() {
         val uri=data?.data ?: return
         io.execute {
             try {
-                val bitmap=decode(ImageDecoder.createSource(contentResolver,uri))
+                val bitmap=PhotoReader.read(contentResolver,uri,3840)
                 val temp=File(filesDir,"wallpaper.pending")
                 // Preserve the full selected photograph without another lossy JPEG pass.
                 val format=if(android.os.Build.VERSION.SDK_INT>=30) Bitmap.CompressFormat.WEBP_LOSSLESS else Bitmap.CompressFormat.PNG
-                temp.outputStream().use {check(bitmap.compress(format,100,it))}
-                bitmap.recycle()
-                check(temp.renameTo(photo))
+                try {
+                    temp.outputStream().use {check(bitmap.compress(format,100,it))}
+                    check(temp.renameTo(photo))
+                } finally { bitmap.recycle(); temp.delete() }
                 prefs.edit().putBoolean("wallpaper_use_stock",false).apply()
                 runOnUiThread {if(!isDestroyed)loadWallpaper()}
             } catch(e:Exception) {runOnUiThread {if(!isDestroyed)toast("Ошибка загрузки фото")}}
+            catch(e:OutOfMemoryError) {runOnUiThread {if(!isDestroyed)toast("Недостаточно памяти для фото")}}
         }
-    }
-
-    private fun decode(source:ImageDecoder.Source):Bitmap = ImageDecoder.decodeBitmap(source) { d,info,_->
-        d.allocator=ImageDecoder.ALLOCATOR_SOFTWARE
-        d.isMutableRequired=true
-        val w=info.size.width;val h=info.size.height
-        val pixelLimit=kotlin.math.sqrt(8294400.0/(w.toDouble()*h.toDouble())).toFloat()
-        val factor=minOf(1f,3840f/w,3840f/h,pixelLimit)
-        d.setTargetSize((w*factor).roundToInt().coerceAtLeast(1),(h*factor).roundToInt().coerceAtLeast(1))
     }
 
     private fun loadWallpaper() {
@@ -612,7 +675,31 @@ class MainActivity : Activity() {
         val viewportWidth=p(1280)
         val wantNative=nativeBackdrop!=null && prefs.getBoolean("wallpaper_native_uhd",true) && (usePhoto || !original)
         val renderWidth=if(wantNative)nativeWidth else viewportWidth
-        io.execute {
+        val photoThumb = if (usePhoto) WallpaperPreview.photoFile(this, photo) else null
+        val cached = photoThumb?.let(WallpaperPreview::cachedPhoto)
+        nativeBackdrop?.clear()
+        nativeImage = null
+        needsDetail = false
+        val quick = cached ?: if (!usePhoto) WallpaperPreview.stock(this,variant) else null
+        if (quick != null || wallpaperArt == null) {
+            backdrop.setImageDrawable(quick ?: GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                intArrayOf(0xFF293841.toInt(), 0xFF101922.toInt())))
+        }
+        wallpaperTask?.cancel(false)
+        wallpaperTask = io.submit {
+            if (generation != wallpaperGeneration) return@submit
+            if (photoThumb != null && cached == null) {
+                try {
+                    val tiny = PhotoReader.read(contentResolver,Uri.fromFile(photo),640)
+                    if (generation == wallpaperGeneration) {
+                        runOnUiThread {
+                            if (!isDestroyed && generation == wallpaperGeneration) backdrop.setImageDrawable(WallpaperPreview(tiny))
+                        }
+                        try { WallpaperPreview.store(photoThumb,tiny) } catch (ignored: java.io.IOException) {}
+                    }
+                } catch (ignored: Exception) {} catch (ignored: OutOfMemoryError) {}
+            }
+            if (generation != wallpaperGeneration) return@submit
             fun stock(width:Int):Bitmap? {
                 val stockId=when {
                     variant=="green" -> R.drawable.green_horizon_photo
@@ -626,7 +713,7 @@ class MainActivity : Activity() {
                 })
             }
             fun make(width:Int):Pair<HorizonArt.Wallpaper,Bitmap?>? {
-                val source=try {if(usePhoto)decode(ImageDecoder.createSource(photo)) else stock(width)}
+                val source=try {if(usePhoto)PhotoReader.read(contentResolver,Uri.fromFile(photo),width) else stock(width)}
                     catch(e:Exception) {stock(width)} ?: return null
                 val art=try { HorizonArt.compose(source,width) }
                     catch(e:Throwable) {source.recycle();throw e}
@@ -638,17 +725,18 @@ class MainActivity : Activity() {
                 return art to null
             }
             val result=try {make(renderWidth)} catch(e:OutOfMemoryError) {
-                try {make(viewportWidth)} catch(ignored:Throwable) {null}
-            } catch(e:Exception) {null} ?: return@execute
+                try {make(minOf(1920,viewportWidth))} catch(ignored:Exception) {null} catch(ignored:OutOfMemoryError) {null}
+            } catch(e:Exception) {null} ?: return@submit
             val (art,native)=result
             runOnUiThread {
-                if(isDestroyed || stopped || generation!=wallpaperGeneration) {
+                if(isDestroyed || generation!=wallpaperGeneration) {
                     art.image.recycle();art.glass.recycle();native?.recycle();return@runOnUiThread
                 }
                 wallpaperArt=art
                 backdrop.setImageBitmap(art.image)
                 (backdrop.drawable as? android.graphics.drawable.BitmapDrawable)?.apply {isFilterBitmap=true;setDither(true)}
-                if(native!=null)nativeBackdrop?.present(native) else nativeBackdrop?.clear()
+                nativeImage = native
+                if(!stopped && native != null) nativeBackdrop?.present(native) else nativeBackdrop?.clear()
                 (glassViews+gridGlass).forEach{it.invalidate()}
             }
         }
@@ -719,20 +807,27 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
-        if(stopped) {
-            stopped=false
-            if(::backdrop.isInitialized)loadWallpaper()
-        }
+        stopped = false
+        if (needsDetail) loadWallpaper() else nativeImage?.let { nativeBackdrop?.present(it) }
     }
     override fun onStop() {
-        stopped=true
-        wallpaperGeneration++
+        stopped = true
         nativeBackdrop?.clear()
         super.onStop()
     }
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (stopped && level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            if (nativeImage != null) {
+                nativeImage = null
+                needsDetail = true
+            }
+            iconLoader.invalidatePackage(null)
+        }
+    }
     override fun onResume() {
         super.onResume()
-        if(::root.isInitialized && loadApps())rebuildGrid(if(allApps)focusAll else focusFav)
+        refreshApps()
         handler.removeCallbacks(periodicVpn);handler.post(periodicVpn)
         handler.removeCallbacks(periodicWeather);handler.post(periodicWeather)
     }
@@ -742,9 +837,14 @@ class MainActivity : Activity() {
         super.onPause()
     }
     override fun onDestroy() {
+        unregisterReceiver(packagesChanged)
+        wallpaperGeneration++
         handler.removeCallbacksAndMessages(null);ring?.conceal()
         nativeBackdrop?.clear()
-        io.shutdown();network.shutdownNow()
+        picker?.dismiss()
+        iconLoader.close()
+        catalogWorker.shutdownNow()
+        io.shutdownNow();network.shutdownNow()
         super.onDestroy()
     }
     private fun safeStart(intent:Intent) {try{startActivity(intent)}catch(e:Exception){toast("Недоступно")}}

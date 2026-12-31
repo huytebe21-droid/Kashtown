@@ -4,8 +4,8 @@
 <queries><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LEANBACK_LAUNCHER"/></intent><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent></queries>
 <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.INTERNET" />
-<application android:label="GLASS TV 2.0" android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false">
-<activity android:name=".MainActivity" android:exported="true" android:screenOrientation="landscape">
+<application android:label="GLASS TV 2.0" android:theme="@style/GlassHome" android:allowBackup="false">
+<activity android:name=".MainActivity" android:exported="true" android:screenOrientation="landscape" android:launchMode="singleTask">
 <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LEANBACK_LAUNCHER"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
 <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.HOME"/><category android:name="android.intent.category.DEFAULT"/></intent-filter>
 </activity></application></manifest>

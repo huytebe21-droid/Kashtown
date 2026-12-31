@@ -39,9 +39,7 @@ internal object HorizonArt {
             canvas.drawBitmap(input,null,RectF((w-dw)/2,(h-dh)/2,(w+dw)/2,(h+dh)/2),paint)
             if(input!==source)input.recycle()
         }
-        paint.shader=LinearGradient(0f,0f,0f,h.toFloat(),
-            intArrayOf(0x85091919.toInt(),0x2910251E,0x0010251E,0x0004160D,0x3004160D),
-            floatArrayOf(0f,.24f,.45f,.55f,1f),Shader.TileMode.CLAMP)
+        paint.shader=shading(h)
         canvas.drawRect(0f,0f,w.toFloat(),h.toFloat(),paint)
         val small=Bitmap.createScaledBitmap(result,320,180,true)
         val pix=IntArray(320*180)
@@ -52,9 +50,13 @@ internal object HorizonArt {
             blur(pix,temp,320,180,3,true)
             blur(temp,pix,320,180,3,false)
         }
-        small.recycle()
+        if (small !== result) small.recycle()
         return Wallpaper(result,Bitmap.createBitmap(pix,320,180,Bitmap.Config.ARGB_8888))
     }
+
+    fun shading(h: Int): Shader = LinearGradient(0f,0f,0f,h.toFloat(),
+            intArrayOf(0x85091919.toInt(),0x2910251E,0x0010251E,0x0004160D,0x3004160D),
+            floatArrayOf(0f,.24f,.45f,.55f,1f),Shader.TileMode.CLAMP)
 
     private fun blur(src:IntArray,dst:IntArray,w:Int,h:Int,r:Int,horizontal:Boolean) {
         for(y in 0 until h) for(x in 0 until w) {
@@ -204,6 +206,7 @@ internal object LogoArt {
         "ru.kinopoisk.tv" to R.drawable.kinopoisk,
         "ru.ivi.client" to R.drawable.ivi,
         "ru.rutube.app.tv" to R.drawable.rutube,
+        "ru.rutube.app" to R.drawable.rutube,
         "ru.rt.video.app.tv" to R.drawable.wink,
         "com.google.android.youtube.tvmusic" to R.drawable.music,
         "com.google.android.apps.youtube.music" to R.drawable.music,
@@ -213,21 +216,20 @@ internal object LogoArt {
         "com.alphainventor.filemanager" to R.drawable.files
     )
 
-    fun load(context:Context, app:android.content.pm.ResolveInfo):Bitmap {
-        val pkg=app.activityInfo.packageName
+    fun load(context: Context, app: HomeApp): Bitmap {
+        val pkg = app.pkg
         foregroundIds[pkg]?.let { id ->
             BitmapFactory.decodeResource(context.resources,id,BitmapFactory.Options().apply {inScaled=false;inPreferredConfig=Bitmap.Config.ARGB_8888})?.let { return it }
         }
         val pm=context.packageManager
         // Ask Android for the sharpest available launcher resource, even on a
         // TV where the configured logical density is below the panel resolution.
-        val original=try {
-            val iconRes=app.getIconResource()
-            if(iconRes==0)app.loadIcon(pm) else {
-                val resourcePackage=app.resolvePackageName ?: app.activityInfo.packageName
-                pm.getResourcesForApplication(resourcePackage).getDrawableForDensity(iconRes,640,null) ?: app.loadIcon(pm)
-            }
-        } catch(e:Exception) {app.loadIcon(pm)}
+        val info = pm.getActivityInfo(android.content.ComponentName(pkg, app.activity), 0)
+        val original = try {
+            val id = info.iconResource
+            if (id == 0) info.loadIcon(pm)
+            else pm.getResourcesForApplication(pkg).getDrawableForDensity(id, 640, null) ?: info.loadIcon(pm)
+        } catch (e: Exception) { info.loadIcon(pm) }
         // Keep the full adaptive artwork if the foreground cannot stand on its own.
         if(original is android.graphics.drawable.AdaptiveIconDrawable) {
             val layer=draw(original.foreground)

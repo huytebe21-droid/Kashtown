@@ -1,6 +1,22 @@
-# GLASS TV 2.0
-Native Android TV launcher. Package: local.glasstv.v2.
+# GLASS TV 2.0 · Alpine beta 2
 
-Planned: native D-pad navigation, glass icons, local wallpaper, clock, weather, Happ integration, no launcher telemetry. Test before assigning HOME.
+Лаунчер для Android TV с управлением с пульта. Пакет `local.glasstv.v2`, версия `2.0-beta2-alpine` (11).
 
-Status: initial development; APK not yet verified.
+При холодном запуске лаунчер показывает миниатюру выбранных обоев. Полное изображение и значки загружаются в фоне. При возврате из приложения и после сна лаунчер использует уже загруженный фон, пока Android сохраняет процесс. В настройках фона доступна отдельная UHD-поверхность для совместимых телевизоров.
+
+Кнопка **Быстрый запуск** находится справа от **Всех приложений**. Она показывает пять последних приложений, открытых с этого лаунчера. Для поиска выберите поле и введите название. Избранное и порядок плиток настраиваются долгим нажатием OK.
+
+## Обновление через RemoteOrbit
+
+Положите APK в папку Download телевизора и выполните две команды по очереди.
+
+```sh
+cp /sdcard/Download/GLASS-TV-2-beta2.apk /data/local/tmp/glass.apk
+pm install -r /data/local/tmp/glass.apk
+```
+
+После `Success` нажмите Home. Установщик обновляет подписанный пакет на месте, сохраняя его настройки.
+
+## Сборка
+
+GitHub Actions собирает release-APK, проверяет подпись Alpine и запускает проверки на Android 14. Для локальной разработки доступна сборка `gradle :app:assembleDebug` с JDK 17 и Android SDK 35. Авторство фотографий указано в [WALLPAPER_CREDITS.md](WALLPAPER_CREDITS.md).

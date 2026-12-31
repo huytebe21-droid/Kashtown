@@ -1,0 +1,9 @@
+<resources>
+    <color name="night_slate">#101922</color>
+    <style name="GlassBase" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowBackground">@color/night_slate</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+    <style name="GlassHome" parent="GlassBase" />
+</resources>

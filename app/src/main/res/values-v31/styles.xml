@@ -1,0 +1,6 @@
+<resources>
+    <style name="GlassHome" parent="GlassBase">
+        <item name="android:windowSplashScreenBackground">@color/night_slate</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/home_mark</item>
+    </style>
+</resources>
