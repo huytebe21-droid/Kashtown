@@ -249,6 +249,7 @@ class MainActivity : Activity() {
                 val icon=icons[key] ?: try {LogoArt.load(this@MainActivity,app).also{icons[key]=it}}
                     catch(e:Exception) {null}
                 if(icon!=null)setImageBitmap(icon) else setImageDrawable(app.loadIcon(packageManager))
+                (drawable as? android.graphics.drawable.BitmapDrawable)?.apply {isFilterBitmap=true;setDither(true)}
                 colorFilter=LogoArt.filters[0]
             }
             val logoSide=p(if(allApps)67 else 86)
@@ -537,7 +538,9 @@ class MainActivity : Activity() {
             try {
                 val bitmap=decode(ImageDecoder.createSource(contentResolver,uri))
                 val temp=File(filesDir,"wallpaper.pending")
-                temp.outputStream().use {check(bitmap.compress(Bitmap.CompressFormat.JPEG,92,it))}
+                // Preserve the full selected photograph without another lossy JPEG pass.
+                val format=if(android.os.Build.VERSION.SDK_INT>=30) Bitmap.CompressFormat.WEBP_LOSSLESS else Bitmap.CompressFormat.PNG
+                temp.outputStream().use {check(bitmap.compress(format,100,it))}
                 bitmap.recycle()
                 check(temp.renameTo(photo))
                 prefs.edit().putBoolean("wallpaper_use_stock",false).apply()
@@ -548,8 +551,10 @@ class MainActivity : Activity() {
 
     private fun decode(source:ImageDecoder.Source):Bitmap = ImageDecoder.decodeBitmap(source) { d,info,_->
         d.allocator=ImageDecoder.ALLOCATOR_SOFTWARE
+        d.isMutableRequired=true
         val w=info.size.width;val h=info.size.height
-        val factor=minOf(1f,1920f/w,1920f/h)
+        val pixelLimit=kotlin.math.sqrt(8294400.0/(w.toDouble()*h.toDouble())).toFloat()
+        val factor=minOf(1f,3840f/w,3840f/h,pixelLimit)
         d.setTargetSize((w*factor).roundToInt().coerceAtLeast(1),(h*factor).roundToInt().coerceAtLeast(1))
     }
 
@@ -557,14 +562,19 @@ class MainActivity : Activity() {
         val generation=++wallpaperGeneration
         val usePhoto=photo.exists() && !prefs.getBoolean("wallpaper_use_stock",false)
         io.execute {
-            val source=try {if(usePhoto)decode(ImageDecoder.createSource(photo)) else BitmapFactory.decodeResource(resources,R.drawable.green_horizon)}
-            catch(e:Exception) {BitmapFactory.decodeResource(resources,R.drawable.green_horizon)}
+            fun stock():Bitmap? = BitmapFactory.decodeResource(resources,R.drawable.green_horizon,BitmapFactory.Options().apply {
+                inScaled=false;inMutable=true;inPreferredConfig=Bitmap.Config.ARGB_8888
+            })
+            val source=try {if(usePhoto)decode(ImageDecoder.createSource(photo)) else stock()}
+            catch(e:Exception) {stock()}
             if(source==null)return@execute
-            val art=HorizonArt.compose(source);source.recycle()
+            val art=HorizonArt.compose(source)
+            if(art.image!==source)source.recycle()
             runOnUiThread {
                 if(isDestroyed || generation!=wallpaperGeneration) {art.image.recycle();art.glass.recycle();return@runOnUiThread}
                 wallpaperArt=art
                 backdrop.setImageBitmap(art.image)
+                (backdrop.drawable as? android.graphics.drawable.BitmapDrawable)?.apply {isFilterBitmap=true;setDither(true)}
                 (glassViews+gridGlass).forEach{it.invalidate()}
             }
         }

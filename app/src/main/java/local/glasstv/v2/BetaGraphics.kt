@@ -14,13 +14,19 @@ internal object HorizonArt {
     data class Wallpaper(val image: Bitmap, val glass: Bitmap)
 
     fun compose(source: Bitmap): Wallpaper {
-        val w=1600; val h=900
-        val result=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
+        // Preserve full wallpaper detail up to UHD. Crop only to the actual 16:9
+        // region, avoiding the old compulsory 1600x900 intermediate bitmap.
+        val w=min(3840,min(source.width,(source.height*16f/9f).toInt())).coerceAtLeast(2)
+        val h=(w*9f/16f).toInt().coerceAtLeast(1)
+        val result=if(source.width==w && source.height==h && source.isMutable) source
+            else Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
         val canvas=Canvas(result)
-        val ratio=max(w/source.width.toFloat(),h/source.height.toFloat())
-        val dw=source.width*ratio; val dh=source.height*ratio
-        val paint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        canvas.drawBitmap(source,null,RectF((w-dw)/2,(h-dh)/2,(w+dw)/2,(h+dh)/2),paint)
+        val paint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+        if(result!==source) {
+            val ratio=max(w/source.width.toFloat(),h/source.height.toFloat())
+            val dw=source.width*ratio; val dh=source.height*ratio
+            canvas.drawBitmap(source,null,RectF((w-dw)/2,(h-dh)/2,(w+dw)/2,(h+dh)/2),paint)
+        }
         paint.shader=LinearGradient(0f,0f,0f,h.toFloat(),
             intArrayOf(0x85091919.toInt(),0x2910251E,0x0010251E,0x0004160D,0x3004160D),
             floatArrayOf(0f,.24f,.45f,.55f,1f),Shader.TileMode.CLAMP)
@@ -176,7 +182,7 @@ internal class FocusRing(context:Context, private val unit:Float): View(context)
 }
 
 internal object LogoArt {
-    private const val N=192
+    private const val N=384
     private val foregroundIds=mapOf(
         "com.happproxy" to R.drawable.happ,
         "top.rootu.lampa" to R.drawable.lampa,
@@ -198,7 +204,7 @@ internal object LogoArt {
     fun load(context:Context, app:android.content.pm.ResolveInfo):Bitmap {
         val pkg=app.activityInfo.packageName
         foregroundIds[pkg]?.let { id ->
-            BitmapFactory.decodeResource(context.resources,id)?.let { return it }
+            BitmapFactory.decodeResource(context.resources,id,BitmapFactory.Options().apply {inScaled=false;inPreferredConfig=Bitmap.Config.ARGB_8888})?.let { return it }
         }
         val original=app.loadIcon(context.packageManager)
         // Keep the full adaptive artwork if the foreground cannot stand on its own.
@@ -224,13 +230,19 @@ internal object LogoArt {
         val ratio=min(N.toFloat()/d.intrinsicWidth.coerceAtLeast(1),N.toFloat()/d.intrinsicHeight.coerceAtLeast(1))
         val w=(d.intrinsicWidth.coerceAtLeast(1)*ratio).toInt().coerceAtLeast(1)
         val h=(d.intrinsicHeight.coerceAtLeast(1)*ratio).toInt().coerceAtLeast(1)
+        if(d is android.graphics.drawable.BitmapDrawable) {
+            d.isFilterBitmap=true
+            d.setDither(true)
+        }
         d.setBounds((N-w)/2,(N-h)/2,(N+w)/2,(N+h)/2)
         d.draw(Canvas(b))
         return b
     }
     private fun visibleBounds(b:Bitmap):Rect? {
         var l=b.width;var r=-1;var t=b.height;var d=-1
-        for(y in 0 until b.height) for(x in 0 until b.width) if(Color.alpha(b.getPixel(x,y))>48) {
+        val pixels=IntArray(b.width*b.height)
+        b.getPixels(pixels,0,b.width,0,0,b.width,b.height)
+        for(y in 0 until b.height) for(x in 0 until b.width) if(Color.alpha(pixels[y*b.width+x])>48) {
             l=min(l,x);r=max(r,x);t=min(t,y);d=max(d,y)
         }
         return if(r>=l && d>=t) Rect(l,t,r+1,d+1) else null
