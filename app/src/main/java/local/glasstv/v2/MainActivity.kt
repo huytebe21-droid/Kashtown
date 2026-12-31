@@ -290,12 +290,16 @@ class MainActivity : Activity() {
             isFocusable = true
             isClickable = true
             setPadding(p(16), 0, p(16), 0)
+            minWidth = p(178)
             val icon = getDrawable(R.drawable.nav_search)?.mutate()
             icon?.setBounds(0, 0, p(20), p(20))
             setCompoundDrawables(icon, null, null, null)
             compoundDrawablePadding = p(8)
         }
-        place(root, search, 193, 153, 178, 46)
+        root.addView(search, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, p(46)).apply {
+            leftMargin = p(193)
+            topMargin = p(153)
+        })
         val glass = surface(search, 18f)
         search.setOnFocusChangeListener { _, focused ->
             glass.focused = focused

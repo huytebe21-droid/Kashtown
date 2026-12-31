@@ -267,6 +267,8 @@ def main():
         system_home = select_home()
     print("System HOME before/after APK update:", default_before, system_home, flush=True)
     assert "versionCode=12" in shell("dumpsys", "package", PACKAGE)
+    # Exercise the Russian interface with Android's per-app locale on this test device.
+    shell("cmd", "locale", "set-app-locales", PACKAGE, "--user", "0", "--locales", "ru-RU")
 
     shell("am", "force-stop", PACKAGE)
     home(explicit=not system_home)
