@@ -1,70 +1,203 @@
 package local.glasstv.v2
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.os.Bundle
 import android.content.Intent
+import android.content.pm.ResolveInfo
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
 import android.graphics.drawable.GradientDrawable
 import android.view.*
 import android.widget.*
+import android.util.TypedValue
+import android.text.TextUtils
+import java.io.File
 
 class MainActivity : Activity() {
-    private fun dp(n:Int) = (n * resources.displayMetrics.density).toInt()
-    private fun glass(focused:Boolean): GradientDrawable = GradientDrawable(
-        GradientDrawable.Orientation.TL_BR, intArrayOf(0xFF34495E.toInt(),0xFF172334.toInt())
-    ).apply { cornerRadius=dp(18).toFloat(); setStroke(dp(if(focused) 3 else 1), if(focused) Color.WHITE else 0x557F9EBB) }
+    private val prefs by lazy { getSharedPreferences("glass_settings", MODE_PRIVATE) }
+    private val photo by lazy { File(filesDir,"wallpaper.jpg") }
+    private lateinit var backdrop: ImageView
+    private val apps = mutableListOf<ResolveInfo>()
+    private val tiles = mutableListOf<View>()
+    private val controls = mutableListOf<View>()
+    private var scale = 1f
+    private val cols = 8
+    private fun p(n:Int) = (n*scale).toInt().coerceAtLeast(1)
+    private fun label(s:CharSequence, size:Int) = TextView(this).apply {
+        text=s; setTextColor(Color.WHITE)
+        setTextSize(TypedValue.COMPLEX_UNIT_PX,p(size).toFloat())
+        gravity=Gravity.CENTER
+        maxLines=1; ellipsize=TextUtils.TruncateAt.END
+    }
+    private fun glass(f:Boolean) = GradientDrawable(
+        GradientDrawable.Orientation.TL_BR,
+        if(f) intArrayOf(0x66FFFFFF,0x22FFFFFF) else intArrayOf(0x30FFFFFF,0x0CFFFFFF)
+    ).apply {
+        cornerRadius=p(30).toFloat()
+        setStroke(p(if(f) 3 else 1),if(f) Color.WHITE else 0x44FFFFFF)
+    }
     override fun onCreate(state:Bundle?) {
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
-        val root=LinearLayout(this).apply {
-            orientation=LinearLayout.VERTICAL
-            setPadding(dp(28),dp(18),dp(28),dp(18))
-            background=GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(0xFF102333.toInt(),0xFF171322.toInt()))
+        window.decorView.systemUiVisibility=5894
+        home()
+    }
+    private fun loadApps() {
+        val hidden=prefs.getStringSet("hidden",emptySet()).orEmpty()
+        val order=prefs.getString("order","").orEmpty().split("|")
+        apps.clear()
+        apps.addAll(listOf(Intent.CATEGORY_LEANBACK_LAUNCHER,Intent.CATEGORY_LAUNCHER)
+            .flatMap { packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(it),0) }
+            .filter { it.activityInfo.packageName !in hidden && it.activityInfo.packageName !in setOf(packageName,"local.merak.home","local.glasstv.launcher","flar2.homebutton") }
+            .distinctBy { it.activityInfo.packageName }
+            .sortedWith(compareBy<ResolveInfo> { order.indexOf(it.activityInfo.packageName).let { n -> if(n<0) Int.MAX_VALUE else n } }.thenBy { it.loadLabel(packageManager).toString().lowercase() }))
+    }
+    private fun home(focus:String?=null) {
+        val dm=resources.displayMetrics
+        scale=minOf(dm.widthPixels/1920f,dm.heightPixels/1080f)
+        loadApps(); tiles.clear(); controls.clear()
+        val root=FrameLayout(this).apply {
+            background=GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(0xFF172E45.toInt(),0xFF303B57.toInt(),0xFF191426.toInt()))
         }
-        val clock=TextClock(this).apply { format24Hour="HH:mm"; format12Hour="HH:mm"; textSize=30f; setTextColor(Color.WHITE) }
-        root.addView(clock)
-        val scroll=ScrollView(this).apply { isFillViewport=true }
-        root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
-        val grid=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
+        backdrop=ImageView(this).apply { scaleType=ImageView.ScaleType.CENTER_CROP }
+        root.addView(backdrop,FrameLayout.LayoutParams(-1,-1))
+        wallpaper()
+        root.addView(View(this).apply { setBackgroundColor(0x33000000) },FrameLayout.LayoutParams(-1,-1))
+        val body=LinearLayout(this).apply {
+            orientation=LinearLayout.VERTICAL
+            setPadding(p(64),p(42),p(64),p(42))
+            clipChildren=false; clipToPadding=false
+        }
+        root.addView(body,FrameLayout.LayoutParams(-1,-1))
+        val header=LinearLayout(this).apply { gravity=Gravity.CENTER_VERTICAL }
+        body.addView(header,LinearLayout.LayoutParams(-1,p(130)))
+        val time=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
+        header.addView(time,LinearLayout.LayoutParams(0,-2,1f))
+        time.addView(TextClock(this).apply {
+            format24Hour="HH:mm"; format12Hour="HH:mm"
+            setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_PX,p(62).toFloat())
+            typeface=Typeface.create("sans-serif-light",0)
+        })
+        time.addView(TextClock(this).apply {
+            format24Hour="EEEE, d MMMM"; format12Hour="EEEE, d MMMM"
+            setTextColor(0xCCFFFFFF.toInt()); setTextSize(TypedValue.COMPLEX_UNIT_PX,p(25).toFloat())
+        })
+        control(header,"VPN") { val a=apps.firstOrNull { it.activityInfo.packageName=="com.happproxy" }; if(a!=null) launch(a) else toast("Happ не найден") }
+        control(header,"Фон") { pick() }
+        control(header,"Настройки") { settings() }
+        val scroll=ScrollView(this).apply { isFocusable=false; isVerticalScrollBarEnabled=false; clipToPadding=false }
+        body.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
+        val grid=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; clipChildren=false; clipToPadding=false; setPadding(0,p(16),0,p(16)) }
         scroll.addView(grid)
-        val apps=packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER),0)
-            .filter { it.activityInfo.packageName !in setOf(packageName,"local.merak.home","local.glasstv.launcher","flar2.homebutton") }
-            .distinctBy { it.activityInfo.packageName }.sortedBy { it.loadLabel(packageManager).toString().lowercase() }
-        val tiles=mutableListOf<View>()
-        val cols=5
+        val side=p(174)
         apps.chunked(cols).forEach { group ->
-            val row=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; clipChildren=false; clipToPadding=false }
-            grid.addView(row,LinearLayout.LayoutParams(-1,dp(112)))
+            val row=LinearLayout(this).apply { clipChildren=false; clipToPadding=false }
+            grid.addView(row,LinearLayout.LayoutParams(-1,p(252)))
             group.forEach { app ->
                 val tile=LinearLayout(this).apply {
-                    id=View.generateViewId(); orientation=LinearLayout.VERTICAL; gravity=Gravity.CENTER
-                    isFocusable=true; isClickable=true; background=glass(false)
+                    id=View.generateViewId(); orientation=LinearLayout.VERTICAL; gravity=Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                    isFocusable=true; isClickable=true; clipChildren=false
                     contentDescription=app.loadLabel(packageManager).toString()
                 }
-                val lp=LinearLayout.LayoutParams(0,-1,1f).apply { setMargins(dp(6),dp(6),dp(6),dp(6)) }
-                row.addView(tile,lp)
-                val icon=ImageView(this).apply { setImageDrawable(app.loadIcon(packageManager)); scaleType=ImageView.ScaleType.FIT_CENTER }
-                tile.addView(icon,LinearLayout.LayoutParams(dp(48),dp(48)))
-                tile.addView(TextView(this).apply { text=app.loadLabel(packageManager); textSize=12f; gravity=Gravity.CENTER; setTextColor(Color.WHITE); maxLines=1 })
-                tile.setOnFocusChangeListener { v, focused ->
-                    v.background=glass(focused)
-                    v.animate().scaleX(if(focused) 1.06f else 1f).scaleY(if(focused) 1.06f else 1f).setDuration(120).start()
+                row.addView(tile,LinearLayout.LayoutParams(0,-1,1f))
+                val box=FrameLayout(this).apply { background=glass(false) }
+                tile.addView(box,LinearLayout.LayoutParams(side,side))
+                box.addView(ImageView(this).apply { setImageDrawable(app.loadIcon(packageManager)); scaleType=ImageView.ScaleType.FIT_CENTER },FrameLayout.LayoutParams(p(112),p(112),Gravity.CENTER))
+                tile.addView(label(app.loadLabel(packageManager),23).apply { setPadding(p(6),p(12),p(6),0) },LinearLayout.LayoutParams(-1,-2))
+                tile.setOnFocusChangeListener { v,f ->
+                    box.background=glass(f)
+                    v.animate().scaleX(if(f) 1.07f else 1f).scaleY(if(f) 1.07f else 1f).setDuration(140).start()
+                    v.translationZ=if(f) p(8).toFloat() else 0f
                 }
-                tile.setOnClickListener {
-                    try { startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER).setClassName(app.activityInfo.packageName,app.activityInfo.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-                    catch(e:Exception) { Toast.makeText(this,"Не удалось открыть приложение",Toast.LENGTH_SHORT).show() }
-                }
+                tile.setOnClickListener { launch(app) }
+                tile.setOnLongClickListener { menu(app); true }
                 tiles.add(tile)
             }
             repeat(cols-group.size) { row.addView(View(this),LinearLayout.LayoutParams(0,1,1f)) }
         }
+        controls.forEachIndexed { i,v ->
+            v.nextFocusLeftId=controls[(i-1).coerceAtLeast(0)].id
+            v.nextFocusRightId=controls[(i+1).coerceAtMost(controls.lastIndex)].id
+            v.nextFocusUpId=v.id
+            v.nextFocusDownId=tiles.getOrNull((cols-controls.size+i).coerceAtMost(tiles.lastIndex))?.id ?: v.id
+        }
         tiles.forEachIndexed { i,v ->
             v.nextFocusLeftId=tiles[if(i%cols>0) i-1 else i].id
             v.nextFocusRightId=tiles[if(i%cols<cols-1 && i+1<tiles.size) i+1 else i].id
-            v.nextFocusUpId=tiles[if(i>=cols) i-cols else i].id
-            v.nextFocusDownId=tiles[if(i+cols<tiles.size) i+cols else i].id
+            v.nextFocusUpId=if(i>=cols) tiles[i-cols].id else controls[(i-cols+controls.size).coerceIn(0,controls.lastIndex)].id
+            v.nextFocusDownId=tiles[if(i+cols<tiles.size) i+cols else if(i/cols<tiles.lastIndex/cols) tiles.lastIndex else i].id
         }
         setContentView(root)
-        tiles.firstOrNull()?.requestFocus()
+        val index=apps.indexOfFirst { it.activityInfo.packageName==focus }
+        (tiles.getOrNull(index) ?: tiles.firstOrNull() ?: controls.first()).requestFocus()
     }
+    private fun control(parent:LinearLayout,name:String,action:()->Unit) {
+        val v=label(name,25).apply { id=View.generateViewId(); isFocusable=true; isClickable=true; background=glass(false) }
+        parent.addView(v,LinearLayout.LayoutParams(p(174),p(68)).apply { leftMargin=p(16) })
+        v.setOnFocusChangeListener { _,f -> v.background=glass(f) }
+        v.setOnClickListener { action() }; controls.add(v)
+    }
+    private fun launch(app:ResolveInfo) {
+        try {
+            val category=if(app.filter?.hasCategory(Intent.CATEGORY_LEANBACK_LAUNCHER)==true) Intent.CATEGORY_LEANBACK_LAUNCHER else Intent.CATEGORY_LAUNCHER
+            startActivity(Intent(Intent.ACTION_MAIN).addCategory(category).setClassName(app.activityInfo.packageName,app.activityInfo.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch(e:Exception) { toast("Не удалось открыть приложение") }
+    }
+    private fun menu(app:ResolveInfo) {
+        val pkg=app.activityInfo.packageName
+        AlertDialog.Builder(this).setTitle(app.loadLabel(packageManager)).setItems(arrayOf("Открыть","Влево","Вправо","В начало","Скрыть","Информация")) { _,i ->
+            when(i) {
+                0 -> launch(app)
+                1,2,3 -> {
+                    val order=apps.map { it.activityInfo.packageName }.toMutableList()
+                    val old=order.indexOf(pkg)
+                    val target=when(i) { 1 -> old-1; 2 -> old+1; else -> 0 }.coerceIn(0,order.lastIndex)
+                    order.removeAt(old); order.add(target,pkg)
+                    prefs.edit().putString("order",order.joinToString("|")).apply(); home(pkg)
+                }
+                4 -> { val hidden=prefs.getStringSet("hidden",emptySet()).orEmpty().toMutableSet(); hidden.add(pkg); prefs.edit().putStringSet("hidden",hidden).apply(); home() }
+                5 -> safeStart(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:"+pkg)))
+            }
+        }.show()
+    }
+    private fun settings() {
+        AlertDialog.Builder(this).setTitle("GLASS TV 2.0").setItems(arrayOf("Выбрать фон","Сбросить фон","Показать скрытые","Сбросить порядок","Настройки Android","Обновить приложения")) { _,i ->
+            when(i) {
+                0 -> pick()
+                1 -> { photo.delete(); wallpaper() }
+                2 -> { prefs.edit().remove("hidden").apply(); home() }
+                3 -> { prefs.edit().remove("order").apply(); home() }
+                4 -> safeStart(Intent(android.provider.Settings.ACTION_SETTINGS))
+                5 -> home()
+            }
+        }.show()
+    }
+    private fun safeStart(intent:Intent) { try { startActivity(intent) } catch(e:Exception) { toast("Недоступно") } }
+    private fun pick() {
+        try { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"),101) }
+        catch(e:Exception) { try { startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType("image/*"),101) } catch(ex:Exception) { toast("Нет приложения выбора фото") } }
+    }
+    override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?) {
+        super.onActivityResult(requestCode,resultCode,data)
+        if(requestCode!=101 || resultCode!=RESULT_OK) return
+        val uri=data?.data ?: return
+        try {
+            val bitmap=ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver,uri)) { d,info,_ ->
+                d.allocator=ImageDecoder.ALLOCATOR_SOFTWARE
+                val w=info.size.width; val h=info.size.height
+                val s=minOf(1f,3840f/w,2160f/h)
+                d.setTargetSize((w*s).toInt().coerceAtLeast(1),(h*s).toInt().coerceAtLeast(1))
+            }
+            photo.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG,92,it) }
+            bitmap.recycle(); wallpaper()
+        } catch(e:Exception) { toast("Ошибка загрузки фото") }
+    }
+    private fun wallpaper() {
+        backdrop.setImageDrawable(null)
+        if(photo.exists()) try { backdrop.setImageDrawable(ImageDecoder.decodeDrawable(ImageDecoder.createSource(photo))) } catch(e:Exception) { toast("Ошибка фона") }
+    }
+    private fun toast(s:String) { Toast.makeText(this,s,Toast.LENGTH_SHORT).show() }
 }
