@@ -34,6 +34,41 @@ class MainActivity : Activity() {
     private var frameTime=0L
     private var tracking=false
     private var focusTarget: View?=null
+    private var weatherLabel:TextView?=null
+    private var weatherRequest=0
+    private fun refreshWeather() {
+        val request=++weatherRequest
+        val city=prefs.getString("weather_city","Москва").orEmpty()
+        weatherLabel?.text="$city · …"
+        Thread {
+            fun json(url:String):org.json.JSONObject {
+                val c=java.net.URL(url).openConnection() as java.net.HttpURLConnection
+                c.connectTimeout=8000; c.readTimeout=8000
+                try { return org.json.JSONObject(c.inputStream.bufferedReader().use { it.readText() }) } finally { c.disconnect() }
+            }
+            val result=try {
+                val encoded=java.net.URLEncoder.encode(city,"UTF-8")
+                val place=json("https://geocoding-api.open-meteo.com/v1/search?name=$encoded&count=1&language=ru").getJSONArray("results").getJSONObject(0)
+                val lat=place.getDouble("latitude"); val lon=place.getDouble("longitude")
+                val current=json("https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&current=temperature_2m,weather_code").getJSONObject("current")
+                val code=current.getInt("weather_code")
+                val symbol=when(code) { 0 -> "☀"; 1,2,3 -> "☁"; 45,48 -> "≋"; in 71..77,85,86 -> "❄"; in 95..99 -> "ϟ"; else -> "☂" }
+                "$city  $symbol  "+kotlin.math.round(current.getDouble("temperature_2m")).toInt()+"°C"
+            } catch(e:Exception) { "$city · нет данных" }
+            runOnUiThread { if(request==weatherRequest && !isDestroyed) weatherLabel?.text=result }
+        }.start()
+    }
+    private val weatherHandler=android.os.Handler(android.os.Looper.getMainLooper())
+    private val weatherRefresh=object:Runnable {
+        override fun run() { refreshWeather(); weatherHandler.postDelayed(this,1800000) }
+    }
+    private fun weatherSettings() {
+        val field=EditText(this).apply { setSingleLine(true); setText(prefs.getString("weather_city","Москва")) }
+        AlertDialog.Builder(this).setTitle("Город для погоды").setView(field).setPositiveButton("Сохранить") { _,_ ->
+            val city=field.text.toString().trim()
+            if(city.isNotEmpty()) { prefs.edit().putString("weather_city",city).apply(); refreshWeather() }
+        }.setNegativeButton("Отмена",null).show()
+    }
     private val cols = 8
     private var vpnIcon:View?=null
     private val vpnHandler=android.os.Handler(android.os.Looper.getMainLooper())
@@ -44,8 +79,8 @@ class MainActivity : Activity() {
     private val vpnRefresh=object:Runnable {
         override fun run() { vpnIcon?.invalidate(); vpnHandler.postDelayed(this,2000) }
     }
-    override fun onResume() { super.onResume(); vpnHandler.removeCallbacks(vpnRefresh); vpnHandler.post(vpnRefresh) }
-    override fun onPause() { vpnHandler.removeCallbacks(vpnRefresh); super.onPause() }
+    override fun onResume() { super.onResume(); vpnHandler.removeCallbacks(vpnRefresh); vpnHandler.post(vpnRefresh); weatherHandler.removeCallbacks(weatherRefresh); weatherHandler.post(weatherRefresh) }
+    override fun onPause() { vpnHandler.removeCallbacks(vpnRefresh); weatherHandler.removeCallbacks(weatherRefresh); super.onPause() }
     private fun followFocus(box:View,root:FrameLayout) {
         focusTarget=box
         val a=IntArray(2); val b=IntArray(2)
@@ -144,6 +179,9 @@ class MainActivity : Activity() {
             format24Hour="EEEE, d MMMM"; format12Hour="EEEE, d MMMM"
             setTextColor(0xCCFFFFFF.toInt()); setTextSize(TypedValue.COMPLEX_UNIT_PX,p(25).toFloat())
         })
+        weatherLabel=label("Москва · …",25).apply { setPadding(p(12),0,p(24),0) }
+        header.addView(weatherLabel,LinearLayout.LayoutParams(p(330),p(76)))
+        refreshWeather()
         control(header,"VPN") { val a=apps.firstOrNull { it.activityInfo.packageName=="com.happproxy" }; if(a!=null) launch(a) else toast("Happ не найден") }
         control(header,"Фон") { pick() }
         control(header,"Настройки") { settings() }
@@ -352,7 +390,7 @@ class MainActivity : Activity() {
         else super.onBackPressed()
     }
     private fun settings() {
-        AlertDialog.Builder(this).setTitle("GLASS TV 2.0").setItems(arrayOf("Выбрать фон","Сбросить фон","Показать скрытые","Сбросить порядок","Настройки Android","Обновить приложения")) { _,i ->
+        AlertDialog.Builder(this).setTitle("GLASS TV 2.0").setItems(arrayOf("Выбрать фон","Сбросить фон","Показать скрытые","Сбросить порядок","Настройки Android","Обновить приложения","Город для погоды")) { _,i ->
             when(i) {
                 0 -> pick()
                 1 -> { photo.delete(); wallpaper() }
@@ -360,6 +398,7 @@ class MainActivity : Activity() {
                 3 -> { prefs.edit().remove("order").apply(); home() }
                 4 -> safeStart(Intent(android.provider.Settings.ACTION_SETTINGS))
                 5 -> home()
+                6 -> weatherSettings()
             }
         }.show()
     }
