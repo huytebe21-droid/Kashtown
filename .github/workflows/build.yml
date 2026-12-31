@@ -2,7 +2,7 @@ name: Build GLASS TV
 
 on:
   push:
-    branches: [beta2-alpine]
+    branches: [beta3-alpine]
   workflow_dispatch:
 
 permissions:
@@ -39,18 +39,18 @@ jobs:
       - name: Verify the APK and the Alpine signing certificate
         run: |
           set -euo pipefail
-          apk=GLASS-TV-2-beta2.apk
+          apk=GLASS-TV-2-beta3.apk
           cp app/build/outputs/apk/release/app-release.apk "$apk"
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$apk" | tee "$RUNNER_TEMP/signature.txt"
           grep -Fx 'Signer #1 certificate SHA-256 digest: 6aaf91ad4a4e80a2a59743ef12f7e89bef269d8164e7c52553413878002bfed4' "$RUNNER_TEMP/signature.txt"
           "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -p 4 "$apk"
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | head -1 > "$RUNNER_TEMP/package.txt" || test -s "$RUNNER_TEMP/package.txt"
-          grep -F "name='local.glasstv.v2' versionCode='11' versionName='2.0-beta2-alpine'" "$RUNNER_TEMP/package.txt"
+          grep -F "name='local.glasstv.v2' versionCode='12' versionName='2.0-beta3-alpine'" "$RUNNER_TEMP/package.txt"
           sha256sum "$apk"
       - uses: actions/upload-artifact@v4
         with:
-          name: GLASS-TV-2-beta2
-          path: GLASS-TV-2-beta2.apk
+          name: GLASS-TV-2-beta3
+          path: GLASS-TV-2-beta3.apk
           if-no-files-found: error
 
   smoke:
@@ -61,7 +61,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: GLASS-TV-2-beta2
+          name: GLASS-TV-2-beta3
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
@@ -69,9 +69,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18322550956/zip" > "$RUNNER_TEMP/alpine.zip"; then
-            unzip -p "$RUNNER_TEMP/alpine.zip" '*.apk' > "$RUNNER_TEMP/beta1.apk"
-            echo "e7d56de68558154a440dd29841dce04c03169c019c1131bdcf15411286ecabde  $RUNNER_TEMP/beta1.apk" | sha256sum -c -
+          if gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18335141738/zip" > "$RUNNER_TEMP/alpine.zip"; then
+            unzip -p "$RUNNER_TEMP/alpine.zip" '*.apk' > "$RUNNER_TEMP/beta2.apk"
+            echo "716de5eceaed433614c80eb06af72e4f7c27867af8acce76b9b3e2045fa7bd23  $RUNNER_TEMP/beta2.apk" | sha256sum -c -
           fi
       - name: Enable hardware acceleration
         run: |
@@ -90,3 +90,8 @@ jobs:
           disable-animations: true
           script: |
             "$RUNNER_TEMP/test-env/bin/python" ci/home_smoke.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GLASS-TV-2-beta3-preview
+          path: ${{ runner.temp }}/GLASS-TV-2-beta3-home.png
+          if-no-files-found: error

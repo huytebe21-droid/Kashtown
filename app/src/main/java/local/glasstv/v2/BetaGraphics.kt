@@ -147,11 +147,17 @@ internal class FocusRing(context:Context, private val unit:Float): View(context)
 
     fun move(cx:Float,cy:Float,size:Float,corner:Float) {
         val outer=size*1.08f+6f*unit
+        val jump = !initialized || visibility != VISIBLE || abs(cx - goal[0]) > size * 2.5f ||
+            abs(cy - goal[1]) > size * 2.5f || !android.animation.ValueAnimator.areAnimatorsEnabled()
         goal[0]=cx; goal[1]=cy; goal[2]=outer; goal[3]=outer; goal[4]=corner*1.08f+3f*unit
-        if(!initialized || visibility!=VISIBLE) {
-            goal.copyInto(position); velocity.fill(0f); initialized=true
-        }
         visibility=VISIBLE
+        if (jump) {
+            goal.copyInto(position); velocity.fill(0f); initialized=true
+            if (running) Choreographer.getInstance().removeFrameCallback(this)
+            running = false
+            invalidate()
+            return
+        }
         invalidate()
         if(!running) { running=true; last=0L; Choreographer.getInstance().postFrameCallback(this) }
     }

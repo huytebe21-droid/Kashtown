@@ -132,25 +132,108 @@ def check_wallpaper(reference):
     print(f"{reference} matched on screen after capture delay {time.monotonic()-started:.2f}s", flush=True)
 
 
-def open_picker():
-    # Follow the focused element one remote press at a time. A television can
-    # enter D-pad mode on the first press after a document picker or a pointer.
-    for attempt in range(9):
-        nodes = ui()
-        tags = [(n.get("text") or n.get("content-desc") or "") for n in nodes.iter("node")
-                if n.get("focused") == "true"]
-        focused = tags[0] if tags else ""
-        if focused == "Быстрый запуск":
-            key(23)
-            find(**{"class": "android.widget.EditText"})
+FAVORITES = "Избранное"
+LIBRARY = "Все приложения"
+SEARCH = "Быстрый запуск"
+
+
+def focus_control(label):
+    controls = (FAVORITES, LIBRARY, SEARCH)
+    for _ in range(20):
+        node = next((n for n in ui().iter("node") if n.get("focused") == "true"), None)
+        focused = (node.get("text") or node.get("content-desc") or "") if node is not None else ""
+        if focused == label:
             return
-        if focused in ("Избранное", "Все приложения"):
-            key(22)
+        if focused in controls:
+            key(22 if controls.index(focused) < controls.index(label) else 21)
         elif focused in ("VPN", "Фон", "Настройки"):
             key(20)
         else:
             key(19)
-    raise AssertionError("Quick launch not reachable with the D-pad")
+    raise AssertionError(f"Cannot reach {label} using the D-pad")
+
+
+def open_picker():
+    focus_control(SEARCH)
+    key(23)
+    find(**{"class": "android.widget.EditText"})
+
+
+def tile_rows(tree):
+    rows = {}
+    for n in tree.iter("node"):
+        if n.get("long-clickable") == "true" and n.get("content-desc") and n.get("clickable") == "true":
+            x, top, _, _ = map(int, re.findall(r"-?\d+", n.get("bounds")))
+            rows.setdefault(top, []).append((x, n))
+    return [[n for _, n in sorted(row, key=lambda entry: entry[0])] for _, row in sorted(rows.items())]
+
+
+def check_navigation():
+    focus_control(FAVORITES)
+    for label, selected in [(FAVORITES, "true"), (LIBRARY, "false")]:
+        find(**{"class": "android.widget.ImageButton", "content-desc": label, "text": "", "selected": selected})
+    # Capture the actual release UI while focus and selection are on different controls.
+    key(22)
+    find(**{"content-desc": LIBRARY, "focused": "true", "selected": "false"})
+    find(**{"content-desc": FAVORITES, "focused": "false", "selected": "true"})
+    (TEMP / "GLASS-TV-2-beta3-home.png").write_bytes(run("adb", "exec-out", "screencap", "-p"))
+    key(21, 23)
+    row = tile_rows(ui())[0]
+    focused = next(i for i, n in enumerate(row) if n.get("focused") == "true")
+    assert len(row) >= 2
+    first, last = (n.get("content-desc") for n in (row[0], row[-1]))
+    for _ in range(focused):
+        key(21)
+    key(21)
+    find(**{"content-desc": last, "focused": "true"})
+    key(22)
+    find(**{"content-desc": first, "focused": "true"})
+    key(22)
+    remembered = row[1].get("content-desc")
+    find(**{"content-desc": remembered, "focused": "true"})
+    focus_control(LIBRARY)
+    key(23)
+    find(**{"content-desc": LIBRARY, "selected": "true"})
+    find(**{"long-clickable": "true", "focused": "true"})
+    key(22)
+    library_tile = find(**{"long-clickable": "true", "focused": "true"})["content-desc"]
+    focus_control(FAVORITES)
+    key(23)
+    find(**{"content-desc": remembered, "focused": "true"})
+    focus_control(LIBRARY)
+    key(23)
+    find(**{"content-desc": library_tile, "focused": "true"})
+    key(4)
+    find(**{"content-desc": remembered, "focused": "true"})
+    print("PASS: icon-only accessible tabs, selection independent of focus, row wrap, per-section focus and Back", flush=True)
+
+
+def check_empty_favorites():
+    focus_control(FAVORITES)
+    key(23)
+    # The initial favorites contain at most six apps on this image.
+    for _ in range(7):
+        if not tile_rows(ui()):
+            break
+        find(**{"long-clickable": "true", "focused": "true"})
+        shell("input", "keyevent", "--longpress", 23)
+        find(text="Открыть", focused="true")
+        key(20, 20)
+        find(text="Убрать из избранного", focused="true")
+        key(23)
+    find(text="Выбрать приложения", focused="true")
+    key(23)
+    find(**{"content-desc": LIBRARY, "selected": "true"})
+    added = find(**{"long-clickable": "true", "focused": "true"})["content-desc"]
+    shell("input", "keyevent", "--longpress", 23)
+    find(text="Открыть", focused="true")
+    key(20, 20)
+    find(text="В избранное", focused="true")
+    key(23)
+    key(4)
+    find(**{"content-desc": FAVORITES, "selected": "true"})
+    find(**{"content-desc": added, "focused": "true"})
+    print("PASS: removing the last favorite, opening the library and adding a tile back using the remote", flush=True)
 
 
 def main():
@@ -163,12 +246,12 @@ def main():
     shell("settings", "put", "secure", "user_setup_complete", 1)
     shell("wm", "dismiss-keyguard")
     print("Emulator:", shell("getprop", "ro.build.characteristics"), shell("wm", "size"), flush=True)
-    previous = TEMP / "beta1.apk"
-    apk = Path("GLASS-TV-2-beta2.apk")
+    previous = TEMP / "beta2.apk"
+    apk = Path("GLASS-TV-2-beta3.apk")
     variant = "alpine_preview.jpg"
     default_before = False
     if previous.is_file():
-        assert hashlib.sha256(previous.read_bytes()).hexdigest() == "e7d56de68558154a440dd29841dce04c03169c019c1131bdcf15411286ecabde"
+        assert hashlib.sha256(previous.read_bytes()).hexdigest() == "716de5eceaed433614c80eb06af72e4f7c27867af8acce76b9b3e2045fa7bd23"
         print(run("adb", "install", "--no-incremental", previous).decode(), flush=True)
         default_before = select_home()
         tap(**{"content-desc": "Фон"})
@@ -183,12 +266,13 @@ def main():
     else:
         system_home = select_home()
     print("System HOME before/after APK update:", default_before, system_home, flush=True)
-    assert "versionCode=11" in shell("dumpsys", "package", PACKAGE)
+    assert "versionCode=12" in shell("dumpsys", "package", PACKAGE)
 
     shell("am", "force-stop", PACKAGE)
     home(explicit=not system_home)
     check_wallpaper(variant)
     find(**{"content-desc": "Lampa"})
+    check_navigation()
     open_picker()
     tap(**{"class": "android.widget.EditText"})
     shell("input", "text", "lampa")
@@ -238,6 +322,8 @@ def main():
         print("Separate wallpaper surface and wake verified at 1280x720 on a 1920x1080 display", flush=True)
     finally:
         shell("wm", "size", "reset")
+    home(explicit=not system_home)
+    check_empty_favorites()
     assert home_component("-p", PACKAGE) == HOME
     if system_home:
         assert home_component() == HOME

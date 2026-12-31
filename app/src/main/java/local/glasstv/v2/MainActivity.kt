@@ -68,7 +68,8 @@ class MainActivity : Activity() {
     private val glassViews=mutableListOf<View>()
     private val gridGlass=mutableListOf<View>()
     private val headerControls=mutableListOf<View>()
-    private val tabs=mutableListOf<TextView>()
+    private val tabs=mutableListOf<View>()
+    private var chooseApps: View? = null
     private val tileViews=mutableListOf<Tile>()
     private val apps=mutableListOf<HomeApp>()
     private var allApps=false
@@ -267,29 +268,55 @@ class MainActivity : Activity() {
         }
         control("Фон",1113) { wallpaperSettings() }
         control("Настройки",1177) { settings() }
-        listOf("Избранное","Все приложения","Быстрый запуск").forEachIndexed { i,name ->
-            val v=text(name,15,center=true).apply {id=View.generateViewId();isFocusable=true;isClickable=true}
-            place(root,v,listOf(52,194,376)[i],155,if(i==0)132 else 172,43)
-            val background=surface(v,22f)
-            background.selected=i==0
-            v.setOnFocusChangeListener { _,f -> background.focused=f; if(f)ring?.conceal() }
-            v.setOnClickListener { if (i == 2) openPicker() else switchTab(i==1) }
-            tabs.add(v)
-        }
+        buildNavigation()
         setContentView(outer)
         rebuildGrid(focusFav,false)
+    }
+
+    private fun buildNavigation() {
+        val sections = FrameLayout(this)
+        place(root, sections, 52, 149, 128, 54)
+        surface(sections, 21f)
+        val favorites = SectionButton(this, "Избранное", R.drawable.nav_favorites, unit)
+        val library = SectionButton(this, "Все приложения", R.drawable.nav_apps, unit)
+        listOf(favorites, library).forEachIndexed { index, button ->
+            place(sections, button, 4 + index * 61, 4, 59, 46)
+            button.setOnFocusChangeListener { _, focused -> if (focused) ring?.conceal() }
+            button.setOnClickListener { switchTab(index == 1) }
+            tabs.add(button)
+        }
+        val search = text("Быстрый запуск", 15, weight = true, center = true).apply {
+            id = View.generateViewId()
+            isFocusable = true
+            isClickable = true
+            setPadding(p(16), 0, p(16), 0)
+            val icon = getDrawable(R.drawable.nav_search)?.mutate()
+            icon?.setBounds(0, 0, p(20), p(20))
+            setCompoundDrawables(icon, null, null, null)
+            compoundDrawablePadding = p(8)
+        }
+        place(root, search, 193, 153, 178, 46)
+        val glass = surface(search, 18f)
+        search.setOnFocusChangeListener { _, focused ->
+            glass.focused = focused
+            if (focused) ring?.conceal()
+        }
+        search.setOnClickListener { openPicker() }
+        tabs.add(search)
     }
 
     private fun switchTab(value:Boolean) {
         if(value!=allApps) {
             allApps=value;moving=null
-            rebuildGrid(if(value)focusAll else focusFav,true)
-        } else tabs[if(value)1 else 0].requestFocus()
+            rebuildGrid(if(value)focusAll else focusFav)
+        } else focusHomeView(sectionTarget() ?: tabs[if(value)1 else 0])
     }
 
     private fun rebuildGrid(preferred:String?=null,tabFocus:Boolean=false) {
+        val previousIndex = tileViews.indexOfFirst { it.app.pkg == preferred }.coerceAtLeast(0)
         iconLoader.nextGrid()
         ring?.conceal();scroll.removeAllViews();tileViews.clear();gridGlass.clear()
+        chooseApps = null
         scroll.scrollTo(0,0)
         val activeTab = if (allApps) 1 else 0
         tabs.forEachIndexed { i,t ->
@@ -330,6 +357,19 @@ class MainActivity : Activity() {
                 colorFilter=LogoArt.filters[0]
             }
             box.addView(logo,FrameLayout.LayoutParams(logoSide,logoSide,Gravity.CENTER))
+            if (allApps && app.pkg in favorites) {
+                if (Build.VERSION.SDK_INT >= 30) tile.stateDescription = "В избранном"
+                val badge = ImageView(this).apply {
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    setImageResource(R.drawable.nav_favorites)
+                    setPadding(p(3), p(3), p(3), p(3))
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(0xCF233D36.toInt())
+                    }
+                }
+                place(box, badge, side - 28, 8, 20, 20)
+            }
             val title=text(app.label,if(allApps)13 else 17,center=true).apply {alpha=.90f}
             place(tile,title,1,side+if(allApps)8 else 12,cell-2,if(allApps)26 else 30)
             val item=Tile(app,tile,box,logo,title,p(cx).toFloat(),p(y+side/2).toFloat(),p(side).toFloat(),p(corner).toFloat())
@@ -355,6 +395,7 @@ class MainActivity : Activity() {
                 tile.translationZ=if(f)p(2).toFloat() else 0f
                 if(f) {
                     if(allApps)focusAll=pkg(app) else focusFav=pkg(app)
+                    tabs.forEach { it.nextFocusDownId = tile.id }
                     ring?.move(item.cx,item.cy,item.side,item.corner)
                     reveal(item)
                 }
@@ -376,37 +417,69 @@ class MainActivity : Activity() {
             }
         }
         if(list.isEmpty()) {
+            val canChoose = appsReady && !allApps && apps.isNotEmpty()
             val message = when {
                 !appsReady -> "Загружаем приложения…"
-                allApps -> "Приложения не найдены"
-                else -> "Добавьте приложения в избранное"
+                canChoose -> "Удерживайте OK на приложении, чтобы добавить его в избранное"
+                else -> "Приложения не найдены"
             }
             val empty=text(message,17,center=true)
-            place(grid,empty,8,330,1176,70)
+            place(grid,empty,8,if (canChoose) 260 else 330,1176,58)
+            if (canChoose) {
+                val button = text("Выбрать приложения", 16, weight = true, center = true).apply {
+                    id = View.generateViewId()
+                    isFocusable = true
+                    isClickable = true
+                }
+                place(grid, button, 477, 322, 238, 46)
+                val glass = surface(button, 19f, inGrid = true)
+                button.setOnFocusChangeListener { _, focused -> glass.focused = focused }
+                button.setOnClickListener { switchTab(true) }
+                chooseApps = button
+            }
         }
         ring=FocusRing(this,unit).apply {elevation=p(6).toFloat()}
         grid.addView(requireNotNull(ring),FrameLayout.LayoutParams(-1,-1))
         wireDirections()
         val destination=if(tabFocus)tabs[if(allApps)1 else 0] else
-            tileViews.firstOrNull {pkg(it.app)==preferred}?.view ?: tileViews.firstOrNull()?.view ?: tabs[if(allApps)1 else 0]
+            tileViews.firstOrNull {pkg(it.app)==preferred}?.view
+                ?: tileViews.getOrNull(minOf(previousIndex, tileViews.lastIndex))?.view
+                ?: chooseApps ?: tabs[activeTab]
         focusHomeView(destination)
         tileViews.firstOrNull {it.view.hasFocus()}?.let { item ->
             ring?.move(item.cx,item.cy,item.side,item.corner);reveal(item)
         }
     }
 
-    private fun reveal(item:Tile) {
-        // Scroll only after the target row and its label have been measured.
-        scroll.post {
-            if(!item.view.hasFocus() || item.view.parent!==grid)return@post
-            val margin=p(15)
-            val top=item.view.top-margin
-            val bottom=item.view.bottom+margin
-            val current=scroll.scrollY
-            val max=(grid.height-scroll.height).coerceAtLeast(0)
-            val target=when {top<current ->top;bottom>current+scroll.height -> bottom-scroll.height;else->current}.coerceIn(0,max)
-            if(target!=current)scroll.smoothScrollTo(0,target)
+    private fun reveal(item: Tile) {
+        if (grid.isLaidOut) {
+            scroll.post { scrollToTile(item, animate = true) }
+        } else {
+            grid.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+                override fun onLayoutChange(v: View, l: Int, t: Int, r: Int, b: Int,
+                                            oldL: Int, oldT: Int, oldR: Int, oldB: Int) {
+                    v.removeOnLayoutChangeListener(this)
+                    scrollToTile(item, animate = false)
+                }
+            })
         }
+    }
+
+    private fun scrollToTile(item: Tile, animate: Boolean) {
+        if (!item.view.hasFocus() || item.view.parent !== grid) return
+        val margin = p(15)
+        val top = item.view.top - margin
+        val bottom = item.view.bottom + margin
+        val current = scroll.scrollY
+        val limit = (grid.height - scroll.height).coerceAtLeast(0)
+        val target = when {
+            top < current -> top
+            bottom > current + scroll.height -> bottom - scroll.height
+            else -> current
+        }.coerceIn(0, limit)
+        if (target == current) return
+        if (animate && ValueAnimator.areAnimatorsEnabled()) scroll.smoothScrollTo(0, target)
+        else scroll.scrollTo(0, target)
     }
 
     private fun focusHomeView(view: View) {
@@ -416,13 +489,13 @@ class MainActivity : Activity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus && tabs.isNotEmpty() && currentFocus == null && picker == null) {
-            focusHomeView(rememberedTile() ?: tabs[if (allApps) 1 else 0])
+            focusHomeView(sectionTarget() ?: tabs[if (allApps) 1 else 0])
         }
     }
 
-    private fun rememberedTile():View? {
+    private fun sectionTarget():View? {
         val key=if(allApps)focusAll else focusFav
-        return tileViews.firstOrNull {pkg(it.app)==key}?.view ?: tileViews.firstOrNull()?.view
+        return tileViews.firstOrNull {pkg(it.app)==key}?.view ?: tileViews.firstOrNull()?.view ?: chooseApps
     }
 
     private fun wireDirections() {
@@ -436,61 +509,49 @@ class MainActivity : Activity() {
             v.nextFocusLeftId=tabs[(i-1).coerceAtLeast(0)].id
             v.nextFocusRightId=tabs[(i+1).coerceAtMost(tabs.lastIndex)].id
             v.nextFocusUpId=headerControls.first().id
-            v.nextFocusDownId=rememberedTile()?.id ?: v.id
+            v.nextFocusDownId=sectionTarget()?.id ?: v.id
+        }
+        chooseApps?.let { button ->
+            button.nextFocusUpId = active.id
+            button.nextFocusDownId = button.id
+            button.nextFocusLeftId = button.id
+            button.nextFocusRightId = button.id
         }
         tileViews.forEachIndexed {i,t ->
             val v=t.view; val cols=columns
-            v.nextFocusLeftId=tileViews[if(i%cols>0)i-1 else i].view.id
-            v.nextFocusRightId=tileViews[if(i%cols<cols-1 && i+1<tileViews.size)i+1 else i].view.id
+            val rowStart = i - i % cols
+            val rowEnd = minOf(rowStart + cols - 1, tileViews.lastIndex)
+            v.nextFocusLeftId=tileViews[if(i > rowStart) i-1 else rowEnd].view.id
+            v.nextFocusRightId=tileViews[if(i < rowEnd) i+1 else rowStart].view.id
             v.nextFocusUpId=if(i>=cols)tileViews[i-cols].view.id else active.id
             v.nextFocusDownId=tileViews[if(i+cols<tileViews.size)i+cols else if(i/cols<tileViews.lastIndex/cols)tileViews.lastIndex else i].view.id
         }
     }
 
-    override fun dispatchKeyEvent(event:KeyEvent):Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN) userNavigated = true
-        // Native views still handle click and long click. Explicit directions eliminate
-        // Android's geometric shortcuts between the separated header, tabs and dock.
-        if(event.action==KeyEvent.ACTION_DOWN && event.keyCode in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT) {
-            val focused=currentFocus
-            val index=tileViews.indexOfFirst {it.view===focused}
-            val ti=tabs.indexOfFirst{it===focused}
-            val hi=headerControls.indexOfFirst{it===focused}
-            val active=tabs[if(allApps)1 else 0]
-            val k=event.keyCode
-            val target:View?=when {
-                index>=0 -> {
-                    val cols=columns
-                    when(k) {
-                        KeyEvent.KEYCODE_DPAD_UP -> if(index>=cols)tileViews[index-cols].view else active
-                        KeyEvent.KEYCODE_DPAD_DOWN -> tileViews[if(index+cols<tileViews.size)index+cols else if(index/cols<tileViews.lastIndex/cols)tileViews.lastIndex else index].view
-                        KeyEvent.KEYCODE_DPAD_LEFT -> tileViews[if(index%cols>0)index-1 else index].view
-                        else -> tileViews[if(index%cols<cols-1 && index+1<tileViews.size)index+1 else index].view
-                    }
-                }
-                ti>=0 -> when(k) {
-                    KeyEvent.KEYCODE_DPAD_UP ->headerControls.first()
-                    KeyEvent.KEYCODE_DPAD_DOWN ->rememberedTile() ?: focused
-                    KeyEvent.KEYCODE_DPAD_LEFT ->tabs[(ti-1).coerceAtLeast(0)]
-                    else ->tabs[(ti+1).coerceAtMost(tabs.lastIndex)]
-                }
-                hi>=0 -> when(k) {
-                    KeyEvent.KEYCODE_DPAD_DOWN ->active
-                    KeyEvent.KEYCODE_DPAD_UP ->focused
-                    KeyEvent.KEYCODE_DPAD_LEFT ->headerControls[(hi-1).coerceAtLeast(0)]
-                    else ->headerControls[(hi+1).coerceAtMost(headerControls.lastIndex)]
-                }
-                else ->null
-            }
-            if(target!=null) {
-                val previous=scroll.scrollY
-                target.requestFocus()
-                val tile=tileViews.firstOrNull {it.view===target}
-                if(tile!=null && scroll.scrollY!=previous) {scroll.scrollTo(0,previous);reveal(tile)}
-                return true
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action != KeyEvent.ACTION_DOWN) return super.dispatchKeyEvent(event)
+        userNavigated = true
+        val from = currentFocus ?: return super.dispatchKeyEvent(event)
+        // The same directional links drive the remote, native focus search and accessibility.
+        val nextId = when (event.keyCode) {
+            KeyEvent.KEYCODE_DPAD_UP -> from.nextFocusUpId
+            KeyEvent.KEYCODE_DPAD_DOWN -> from.nextFocusDownId
+            KeyEvent.KEYCODE_DPAD_LEFT -> from.nextFocusLeftId
+            KeyEvent.KEYCODE_DPAD_RIGHT -> from.nextFocusRightId
+            else -> return super.dispatchKeyEvent(event)
+        }
+        if (nextId == View.NO_ID) return super.dispatchKeyEvent(event)
+        if (nextId == from.id) return true
+        val target = root.findViewById<View>(nextId) ?: return super.dispatchKeyEvent(event)
+        val position = scroll.scrollY
+        if (!target.requestFocus()) return super.dispatchKeyEvent(event)
+        if (position != scroll.scrollY) {
+            tileViews.firstOrNull { it.view === target }?.let { tile ->
+                scroll.scrollTo(0, position)
+                reveal(tile)
             }
         }
-        return super.dispatchKeyEvent(event)
+        return true
     }
 
     private fun control(name:String,x:Int,action:()->Unit) {
@@ -599,7 +660,7 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         if(moving!=null) {moving=null;toast("Перемещение отменено")}
         else if(allApps) {allApps=false;rebuildGrid(focusFav)}
-        else focusHomeView(rememberedTile() ?: tabs[0])
+        else focusHomeView(sectionTarget() ?: tabs[0])
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -608,7 +669,7 @@ class MainActivity : Activity() {
             moving = null
             picker?.dismiss()
             if (allApps) { allApps = false; rebuildGrid(focusFav) }
-            else focusHomeView(rememberedTile() ?: tabs[0])
+            else focusHomeView(sectionTarget() ?: tabs[0])
         }
     }
 
