@@ -24,7 +24,49 @@ class MainActivity : Activity() {
     private val tiles = mutableListOf<View>()
     private val controls = mutableListOf<View>()
     private var scale = 1f
+    private lateinit var focusFrame: View
+    private var focusX=0f
+    private var focusY=0f
+    private var velocityX=0f
+    private var velocityY=0f
+    private var targetX=0f
+    private var targetY=0f
+    private var frameTime=0L
+    private var tracking=false
+    private var focusTarget: View?=null
     private val cols = 8
+    private fun followFocus(box:View,root:FrameLayout) {
+        focusTarget=box
+        val a=IntArray(2); val b=IntArray(2)
+        box.getLocationInWindow(a); root.getLocationInWindow(b)
+        targetX=(a[0]-b[0]).toFloat(); targetY=(a[1]-b[1]).toFloat()
+        if(focusFrame.visibility!=View.VISIBLE) {
+            focusX=targetX; focusY=targetY; velocityX=0f; velocityY=0f
+            focusFrame.visibility=View.VISIBLE
+        }
+        if(tracking) return
+        tracking=true; frameTime=0L
+        val frame=focusFrame
+        val callback=object: Choreographer.FrameCallback {
+            override fun doFrame(t:Long) {
+                if(frame!==focusFrame) return
+                if(frame.visibility!=View.VISIBLE) { tracking=false; return }
+                val dt=if(frameTime==0L) .016f else ((t-frameTime)/1e9f).coerceIn(.001f,.032f)
+                frameTime=t
+                focusTarget?.getLocationInWindow(a); root.getLocationInWindow(b)
+                targetX=(a[0]-b[0]).toFloat(); targetY=(a[1]-b[1]).toFloat()
+                velocityX+=(targetX-focusX)*220f*dt; velocityY+=(targetY-focusY)*220f*dt
+                val damping=kotlin.math.exp((-25f*dt).toDouble()).toFloat()
+                velocityX*=damping; velocityY*=damping
+                focusX+=velocityX*dt; focusY+=velocityY*dt
+                frame.translationX=focusX; frame.translationY=focusY
+                if(kotlin.math.abs(targetX-focusX)+kotlin.math.abs(targetY-focusY)+kotlin.math.abs(velocityX)+kotlin.math.abs(velocityY)<.5f) {
+                    frame.translationX=targetX; frame.translationY=targetY; tracking=false
+                } else Choreographer.getInstance().postFrameCallback(this)
+            }
+        }
+        Choreographer.getInstance().postFrameCallback(callback)
+    }
     private var allApps = false
     private var moving: String? = null
     private val visibleApps = mutableListOf<ResolveInfo>()
@@ -108,6 +150,10 @@ class MainActivity : Activity() {
         val grid=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; clipChildren=false; clipToPadding=false; setPadding(0,p(24),0,p(24)) }
         scroll.addView(grid)
         val side=p(154)
+        tracking=false; focusTarget=null
+        focusFrame=View(this).apply { visibility=View.INVISIBLE; isFocusable=false; isClickable=false; background=GradientDrawable().apply { cornerRadius=p(30).toFloat(); setColor(Color.TRANSPARENT); setStroke(p(3),Color.WHITE) } }
+        root.addView(focusFrame,FrameLayout.LayoutParams(side,side))
+        scroll.setOnScrollChangeListener { _,_,_,_,_ -> focusTarget?.let { followFocus(it,root) } }
         visibleApps.chunked(cols).forEach { group ->
             val row=LinearLayout(this).apply { clipChildren=false; clipToPadding=false }
             grid.addView(row,LinearLayout.LayoutParams(-1,p(218)))
@@ -123,8 +169,9 @@ class MainActivity : Activity() {
                 box.addView(ImageView(this).apply { setImageDrawable(app.loadIcon(packageManager)); colorFilter=android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix().apply { setSaturation(0f) }); scaleType=ImageView.ScaleType.FIT_CENTER },FrameLayout.LayoutParams(p(100),p(100),Gravity.CENTER))
                 tile.addView(label(app.loadLabel(packageManager),23).apply { setPadding(p(6),p(12),p(6),0) },LinearLayout.LayoutParams(-1,-2))
                 tile.setOnFocusChangeListener { v,f ->
-                    box.background=glass(f)
-                    v.animate().scaleX(if(f) 1.07f else 1f).scaleY(if(f) 1.07f else 1f).setDuration(if(f) 350 else 400).setInterpolator(android.view.animation.DecelerateInterpolator(1.8f)).start()
+                    box.background=glass(false)
+                    if(f) box.post { if(v.hasFocus()) followFocus(box,root) } else if(focusTarget===box) { box.post { if(focusTarget===box && !v.hasFocus()) { focusTarget=null; focusFrame.visibility=View.INVISIBLE } } }
+                    v.animate().scaleX(if(f) 1.025f else 1f).scaleY(if(f) 1.07f else 1f).setDuration(if(f) 350 else 400).setInterpolator(android.view.animation.DecelerateInterpolator(1.8f)).start()
                     v.translationZ=if(f) p(8).toFloat() else 0f
                 }
                 tile.setOnClickListener {
