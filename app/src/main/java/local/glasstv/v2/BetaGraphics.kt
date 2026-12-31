@@ -322,6 +322,21 @@ internal object IconRaster {
         val input=IntArray(sw*sh)
         source.getPixels(input,0,sw,0,0,sw,sh)
         val output=IntArray(dw*dh)
+        if(sw%dw==0 && sh%dh==0) {
+            val nx=sw/dw;val ny=sh/dh;val area=nx*ny
+            for(y in 0 until dh) for(x in 0 until dw) {
+                var a=0L;var r=0L;var g=0L;var b=0L
+                for(oy in 0 until ny) for(ox in 0 until nx) {
+                    val c=input[(y*ny+oy)*sw+x*nx+ox]
+                    val alpha=(c ushr 24) and 255
+                    a+=alpha.toLong();r+=alpha.toLong()*((c ushr 16) and 255)
+                    g+=alpha.toLong()*((c ushr 8) and 255);b+=alpha.toLong()*(c and 255)
+                }
+                if(a>0L)output[y*dw+x]=Color.argb(((a+area/2)/area).toInt(),
+                    ((r+a/2)/a).toInt(),((g+a/2)/a).toInt(),((b+a/2)/a).toInt())
+            }
+            return Bitmap.createBitmap(output,dw,dh,Bitmap.Config.ARGB_8888).apply {setHasMipMap(true)}
+        }
         val xRatio=sw.toDouble()/dw
         val yRatio=sh.toDouble()/dh
         val area=xRatio*yRatio
@@ -364,4 +379,30 @@ internal object IconRaster {
         }
         return Bitmap.createBitmap(output,dw,dh,Bitmap.Config.ARGB_8888).apply {setHasMipMap(true)}
     }
+}
+
+
+/** Use an exact-size antialiased texture at rest, with a higher resolution
+ * texture during the already-approved scale/color animation. */
+internal class ResolutionAwareIcon(
+    private val idle:Bitmap,private val animated:Bitmap,private val size:Int
+):Drawable() {
+    private val paint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+    private var filter:ColorFilter?=null
+    private val dest=RectF()
+    override fun getIntrinsicWidth()=size
+    override fun getIntrinsicHeight()=size
+    override fun draw(canvas:Canvas) {
+        val b=if(filter===LogoArt.filters[0])idle else animated
+        val scale=min(bounds.width().toFloat()/b.width,bounds.height().toFloat()/b.height)
+        val w=b.width*scale;val h=b.height*scale
+        val x=bounds.exactCenterX();val y=bounds.exactCenterY()
+        dest.set(x-w/2,y-h/2,x+w/2,y+h/2)
+        paint.colorFilter=filter
+        canvas.drawBitmap(b,null,dest,paint)
+    }
+    override fun setAlpha(value:Int){paint.alpha=value;invalidateSelf()}
+    override fun setColorFilter(value:ColorFilter?){filter=value;invalidateSelf()}
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity()=PixelFormat.TRANSLUCENT
 }

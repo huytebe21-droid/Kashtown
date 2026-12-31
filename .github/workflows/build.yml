@@ -2,7 +2,7 @@ name: Build GLASS TV
 
 on:
   push:
-    branches: [beta1-green-horizon, beta1-hd, beta1-fhd]
+    branches: [beta1-green-horizon, beta1-hd, beta1-fhd, beta1-uhd]
   workflow_dispatch:
 
 permissions:
@@ -52,7 +52,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: GLASS-TV-2-beta1-fhd-${{ env.GLASS_SIGNING }}
+          name: GLASS-TV-2-beta1-uhd-${{ env.GLASS_SIGNING }}
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 

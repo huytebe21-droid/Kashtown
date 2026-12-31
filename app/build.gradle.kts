@@ -1,6 +1,6 @@
 plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 android { namespace = "local.glasstv.v2"; compileSdk = 35
-defaultConfig { applicationId = "local.glasstv.v2"; minSdk = 26; targetSdk = 34; versionCode = 8; versionName = "2.0-beta1-fhd" }
+defaultConfig { applicationId = "local.glasstv.v2"; minSdk = 26; targetSdk = 34; versionCode = 9; versionName = "2.0-beta1-uhd" }
 signingConfigs {
     getByName("debug") {
         val password = System.getenv("GLASS_KEYSTORE_PASSWORD")

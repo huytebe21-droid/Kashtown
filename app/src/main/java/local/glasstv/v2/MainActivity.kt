@@ -27,6 +27,9 @@ class MainActivity : Activity() {
     private val network=Executors.newSingleThreadExecutor()
     private lateinit var root:FrameLayout
     private lateinit var backdrop:ImageView
+    private var nativeBackdrop:NativeWallpaper?=null
+    private var nativeWidth=0
+    private var stopped=false
     private lateinit var weatherCity:TextView
     private lateinit var weatherTemp:TextView
     private lateinit var weatherCondition:TextView
@@ -141,6 +144,17 @@ class MainActivity : Activity() {
         outer.addView(root,FrameLayout.LayoutParams(p(1280),p(720),Gravity.CENTER))
         backdrop=ImageView(this).apply {scaleType=ImageView.ScaleType.FIT_XY;importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO}
         root.addView(backdrop,FrameLayout.LayoutParams(-1,-1))
+        // Leave wm size and density completely untouched. The physical display
+        // modes are only queried to size the separate wallpaper buffer.
+        nativeWidth=try {
+            windowManager.defaultDisplay.supportedModes
+                .filter { it.physicalWidth>=1920 && kotlin.math.abs(it.physicalWidth/it.physicalHeight.toFloat()-16f/9f)<.05f }
+                .maxOfOrNull {it.physicalWidth}?.coerceAtMost(3840) ?: p(1280)
+        } catch(e:Exception) { p(1280) }
+        if(nativeWidth>p(1280)) {
+            nativeBackdrop=NativeWallpaper(this,nativeWidth)
+            root.addView(nativeBackdrop,FrameLayout.LayoutParams(-1,-1))
+        }
         scroll=ScrollView(this).apply {
             isFillViewport=false;isVerticalScrollBarEnabled=false
             isVerticalFadingEdgeEnabled=true;setFadingEdgeLength(p(20))
@@ -256,11 +270,18 @@ class MainActivity : Activity() {
                         IconRaster.render(icon,rasterSide).also{rasterIcons[cacheKey]=it}
                     } catch(e:Exception) {null}
                 }
-                val vector=BrandArtwork.create(this@MainActivity,key){texture()}
+                val vector=BrandArtwork.create(this@MainActivity,key,logoSide) {
+                    icons[key] ?: LogoArt.load(this@MainActivity,app).also { icons[key]=it }
+                }
                 if(vector!=null)setImageDrawable(vector)
                 else {
                     val bitmap=texture()
-                    if(bitmap!=null)setImageBitmap(bitmap) else setImageDrawable(app.loadIcon(packageManager))
+                    if(bitmap!=null) {
+                        val original=icons[key] ?: bitmap
+                        val idleKey=key to logoSide
+                        val idle=rasterIcons[idleKey] ?: IconRaster.render(original,logoSide).also {rasterIcons[idleKey]=it}
+                        setImageDrawable(ResolutionAwareIcon(idle,bitmap,logoSide))
+                    } else setImageDrawable(app.loadIcon(packageManager))
                 }
                 (drawable as? android.graphics.drawable.BitmapDrawable)?.apply {isFilterBitmap=true;setDither(true)}
                 colorFilter=LogoArt.filters[0]
@@ -511,13 +532,24 @@ class MainActivity : Activity() {
     }
 
     private fun wallpaperSettings() {
-        val names=mutableListOf("Green Horizon","Выбрать фотографию")
-        if(photo.exists())names.add("Моя фотография")
+        val enabled=prefs.getBoolean("wallpaper_native_uhd",true)
+        val names=mutableListOf("Green Horizon — UHD", "Green Horizon — оригинал","Выбрать фотографию")
+        val hasPhoto=photo.exists()
+        if(hasPhoto)names.add("Моя фотография")
+        if(nativeBackdrop!=null)names.add(if(enabled) "UHD-поверхность: включена" else "UHD-поверхность: выключена")
         AlertDialog.Builder(this).setTitle("Фон").setItems(names.toTypedArray()) {_,i->
-            when(i) {
-                0->{prefs.edit().putBoolean("wallpaper_use_stock",true).apply();loadWallpaper()}
-                1->pick()
-                2->{prefs.edit().putBoolean("wallpaper_use_stock",false).apply();loadWallpaper()}
+            when {
+                i==0 || i==1 -> {
+                    prefs.edit().putBoolean("wallpaper_use_stock",true)
+                        .putBoolean("wallpaper_stock_original",i==1).apply()
+                    loadWallpaper()
+                }
+                i==2 -> pick()
+                hasPhoto && i==3 -> {prefs.edit().putBoolean("wallpaper_use_stock",false).apply();loadWallpaper()}
+                else -> {
+                    prefs.edit().putBoolean("wallpaper_native_uhd",!enabled).apply()
+                    loadWallpaper()
+                }
             }
         }.show()
     }
@@ -573,22 +605,46 @@ class MainActivity : Activity() {
     private fun loadWallpaper() {
         val generation=++wallpaperGeneration
         val usePhoto=photo.exists() && !prefs.getBoolean("wallpaper_use_stock",false)
+        val original=prefs.getBoolean("wallpaper_stock_original",false)
         val viewportWidth=p(1280)
+        val wantNative=nativeBackdrop!=null && prefs.getBoolean("wallpaper_native_uhd",true) && (usePhoto || !original)
+        val renderWidth=if(wantNative)nativeWidth else viewportWidth
         io.execute {
-            val stockId=if(viewportWidth<=1920) R.drawable.green_horizon_fhd else R.drawable.green_horizon
-            fun stock():Bitmap? = BitmapFactory.decodeResource(resources,stockId,BitmapFactory.Options().apply {
-                inScaled=false;inMutable=true;inPreferredConfig=Bitmap.Config.ARGB_8888
-            })
-            val source=try {if(usePhoto)decode(ImageDecoder.createSource(photo)) else stock()}
-            catch(e:Exception) {stock()}
-            if(source==null)return@execute
-            val art=HorizonArt.compose(source,viewportWidth)
-            if(art.image!==source)source.recycle()
+            fun stock(width:Int):Bitmap? {
+                val stockId=when {
+                    !original -> R.drawable.green_horizon_photo
+                    width<=1920 -> R.drawable.green_horizon_fhd
+                    else -> R.drawable.green_horizon
+                }
+                return BitmapFactory.decodeResource(resources,stockId,BitmapFactory.Options().apply {
+                    inScaled=false;inMutable=true;inPreferredConfig=Bitmap.Config.ARGB_8888
+                    inSampleSize=if(!original && width<=1920)2 else 1
+                })
+            }
+            fun make(width:Int):Pair<HorizonArt.Wallpaper,Bitmap?>? {
+                val source=try {if(usePhoto)decode(ImageDecoder.createSource(photo)) else stock(width)}
+                    catch(e:Exception) {stock(width)} ?: return null
+                val art=try { HorizonArt.compose(source,width) }
+                    catch(e:Throwable) {source.recycle();throw e}
+                if(art.image!==source)source.recycle()
+                if(wantNative && art.image.width>viewportWidth) {
+                    val preview=Bitmap.createScaledBitmap(art.image,viewportWidth,viewportWidth*9/16,true)
+                    return HorizonArt.Wallpaper(preview,art.glass) to art.image
+                }
+                return art to null
+            }
+            val result=try {make(renderWidth)} catch(e:OutOfMemoryError) {
+                try {make(viewportWidth)} catch(ignored:Throwable) {null}
+            } catch(e:Exception) {null} ?: return@execute
+            val (art,native)=result
             runOnUiThread {
-                if(isDestroyed || generation!=wallpaperGeneration) {art.image.recycle();art.glass.recycle();return@runOnUiThread}
+                if(isDestroyed || stopped || generation!=wallpaperGeneration) {
+                    art.image.recycle();art.glass.recycle();native?.recycle();return@runOnUiThread
+                }
                 wallpaperArt=art
                 backdrop.setImageBitmap(art.image)
                 (backdrop.drawable as? android.graphics.drawable.BitmapDrawable)?.apply {isFilterBitmap=true;setDither(true)}
+                if(native!=null)nativeBackdrop?.present(native) else nativeBackdrop?.clear()
                 (glassViews+gridGlass).forEach{it.invalidate()}
             }
         }
@@ -657,6 +713,19 @@ class MainActivity : Activity() {
         }.setNegativeButton("Отмена",null).show()
     }
 
+    override fun onStart() {
+        super.onStart()
+        if(stopped) {
+            stopped=false
+            if(::backdrop.isInitialized)loadWallpaper()
+        }
+    }
+    override fun onStop() {
+        stopped=true
+        wallpaperGeneration++
+        nativeBackdrop?.clear()
+        super.onStop()
+    }
     override fun onResume() {
         super.onResume()
         if(::root.isInitialized && loadApps())rebuildGrid(if(allApps)focusAll else focusFav)
@@ -670,6 +739,7 @@ class MainActivity : Activity() {
     }
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null);ring?.conceal()
+        nativeBackdrop?.clear()
         io.shutdown();network.shutdownNow()
         super.onDestroy()
     }
