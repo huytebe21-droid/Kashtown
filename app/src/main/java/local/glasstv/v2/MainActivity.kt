@@ -41,6 +41,7 @@ class MainActivity : Activity() {
     private val tileViews=mutableListOf<Tile>()
     private val apps=mutableListOf<ResolveInfo>()
     private val icons=mutableMapOf<String,Bitmap>()
+    private val rasterIcons=mutableMapOf<Pair<String,Int>,Bitmap>()
     private var allApps=false
     private var moving:String?=null
     private var focusFav:String?=null
@@ -242,17 +243,22 @@ class MainActivity : Activity() {
             val box=FrameLayout(this).apply {clipChildren=false;clipToPadding=false}
             place(tile,box,(cell-side)/2,0,side,side)
             val bg=surface(box,corner,true)
+            val logoSide=p(if(allApps)67 else 86)
+            val rasterSide=(logoSide*1.08f).roundToInt().coerceAtLeast(1)
             val logo=ImageView(this).apply {
                 importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 scaleType=ImageView.ScaleType.FIT_CENTER
                 val key=pkg(app)
                 val icon=icons[key] ?: try {LogoArt.load(this@MainActivity,app).also{icons[key]=it}}
                     catch(e:Exception) {null}
-                if(icon!=null)setImageBitmap(icon) else setImageDrawable(app.loadIcon(packageManager))
+                if(icon!=null) {
+                    val cacheKey=key to rasterSide
+                    val texture=rasterIcons[cacheKey] ?: IconRaster.render(icon,rasterSide).also{rasterIcons[cacheKey]=it}
+                    setImageBitmap(texture)
+                } else setImageDrawable(app.loadIcon(packageManager))
                 (drawable as? android.graphics.drawable.BitmapDrawable)?.apply {isFilterBitmap=true;setDither(true)}
                 colorFilter=LogoArt.filters[0]
             }
-            val logoSide=p(if(allApps)67 else 86)
             box.addView(logo,FrameLayout.LayoutParams(logoSide,logoSide,Gravity.CENTER))
             val title=text(app.loadLabel(packageManager),if(allApps)13 else 17,center=true).apply {alpha=.90f}
             place(tile,title,1,side+if(allApps)8 else 12,cell-2,if(allApps)26 else 30)
@@ -561,14 +567,16 @@ class MainActivity : Activity() {
     private fun loadWallpaper() {
         val generation=++wallpaperGeneration
         val usePhoto=photo.exists() && !prefs.getBoolean("wallpaper_use_stock",false)
+        val viewportWidth=p(1280)
         io.execute {
-            fun stock():Bitmap? = BitmapFactory.decodeResource(resources,R.drawable.green_horizon,BitmapFactory.Options().apply {
+            val stockId=if(viewportWidth<=1920) R.drawable.green_horizon_fhd else R.drawable.green_horizon
+            fun stock():Bitmap? = BitmapFactory.decodeResource(resources,stockId,BitmapFactory.Options().apply {
                 inScaled=false;inMutable=true;inPreferredConfig=Bitmap.Config.ARGB_8888
             })
             val source=try {if(usePhoto)decode(ImageDecoder.createSource(photo)) else stock()}
             catch(e:Exception) {stock()}
             if(source==null)return@execute
-            val art=HorizonArt.compose(source)
+            val art=HorizonArt.compose(source,viewportWidth)
             if(art.image!==source)source.recycle()
             runOnUiThread {
                 if(isDestroyed || generation!=wallpaperGeneration) {art.image.recycle();art.glass.recycle();return@runOnUiThread}

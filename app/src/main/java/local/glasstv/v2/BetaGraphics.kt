@@ -8,24 +8,36 @@ import android.view.View
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.floor
+import kotlin.math.ceil
+import kotlin.math.roundToInt
 
 /** Wallpaper is shaded once. A very small blurred copy is shared by every glass surface. */
 internal object HorizonArt {
     data class Wallpaper(val image: Bitmap, val glass: Bitmap)
 
-    fun compose(source: Bitmap): Wallpaper {
+    fun compose(source: Bitmap, viewportWidth: Int): Wallpaper {
         // Preserve full wallpaper detail up to UHD. Crop only to the actual 16:9
         // region, avoiding the old compulsory 1600x900 intermediate bitmap.
-        val w=min(3840,min(source.width,(source.height*16f/9f).toInt())).coerceAtLeast(2)
+        val w=min(viewportWidth.coerceAtMost(3840),min(source.width,(source.height*16f/9f).toInt())).coerceAtLeast(2)
         val h=(w*9f/16f).toInt().coerceAtLeast(1)
         val result=if(source.width==w && source.height==h && source.isMutable) source
             else Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
         val canvas=Canvas(result)
         val paint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
         if(result!==source) {
-            val ratio=max(w/source.width.toFloat(),h/source.height.toFloat())
-            val dw=source.width*ratio; val dh=source.height*ratio
-            canvas.drawBitmap(source,null,RectF((w-dw)/2,(h-dh)/2,(w+dw)/2,(h+dh)/2),paint)
+            var input=source
+            // Downsample in stages before the final center crop. Android never
+            // has to stretch an unnecessarily large wallpaper texture per frame.
+            while(input.width/2>=w && input.height/2>=h) {
+                val smaller=Bitmap.createScaledBitmap(input,input.width/2,input.height/2,true)
+                if(input!==source)input.recycle()
+                input=smaller
+            }
+            val ratio=max(w/input.width.toFloat(),h/input.height.toFloat())
+            val dw=input.width*ratio; val dh=input.height*ratio
+            canvas.drawBitmap(input,null,RectF((w-dw)/2,(h-dh)/2,(w+dw)/2,(h+dh)/2),paint)
+            if(input!==source)input.recycle()
         }
         paint.shader=LinearGradient(0f,0f,0f,h.toFloat(),
             intArrayOf(0x85091919.toInt(),0x2910251E,0x0010251E,0x0004160D,0x3004160D),
@@ -286,5 +298,70 @@ internal object LogoArt {
         val matrix=ColorMatrix().apply { setSaturation(s) }
         matrix.postConcat(ColorMatrix(floatArrayOf(gain,0f,0f,0f,0f,0f,gain,0f,0f,0f,0f,0f,gain,0f,0f,0f,0f,0f,1f,0f)))
         ColorMatrixColorFilter(matrix)
+    }
+}
+
+
+/**
+ * Make a texture sized for the actual onscreen logo (including its 8% focus
+ * scale). A box coverage filter averages *all* source pixels covered by each
+ * output pixel, instead of letting the GPU sample only four source pixels
+ * from a 512px image. Colors are averaged premultiplied by alpha so the edges
+ * of transparent logos remain smooth and do not acquire a white/black fringe.
+ */
+internal object IconRaster {
+    fun render(source:Bitmap, maxSide:Int):Bitmap {
+        val sw=source.width; val sh=source.height
+        val ratio=maxSide.toFloat()/max(sw,sh)
+        val dw=(sw*ratio).roundToInt().coerceAtLeast(1)
+        val dh=(sh*ratio).roundToInt().coerceAtLeast(1)
+        if(dw==sw && dh==sh) { source.setHasMipMap(true); return source }
+        if(dw>=sw || dh>=sh) {
+            return Bitmap.createScaledBitmap(source,dw,dh,true).apply {setHasMipMap(true)}
+        }
+        val input=IntArray(sw*sh)
+        source.getPixels(input,0,sw,0,0,sw,sh)
+        val output=IntArray(dw*dh)
+        val xRatio=sw.toDouble()/dw
+        val yRatio=sh.toDouble()/dh
+        val area=xRatio*yRatio
+        // Precompute the left/right source coverage for each output column.
+        val xs=Array(dw) { x ->
+            val left=x*xRatio; val right=(x+1)*xRatio
+            val first=floor(left).toInt().coerceIn(0,sw-1)
+            val last=(ceil(right).toInt()-1).coerceIn(first,sw-1)
+            val weights=DoubleArray(last-first+1) { i ->
+                (min(right,(first+i+1).toDouble())-max(left,(first+i).toDouble())).coerceAtLeast(0.0)
+            }
+            first to weights
+        }
+        for(y in 0 until dh) {
+            val top=y*yRatio; val bottom=(y+1)*yRatio
+            val firstY=floor(top).toInt().coerceIn(0,sh-1)
+            val lastY=(ceil(bottom).toInt()-1).coerceIn(firstY,sh-1)
+            for(x in 0 until dw) {
+                val (firstX,weights)=xs[x]
+                var alpha=0.0; var red=0.0; var green=0.0; var blue=0.0
+                for(sy in firstY..lastY) {
+                    val wy=(min(bottom,sy+1.0)-max(top,sy.toDouble())).coerceAtLeast(0.0)
+                    for(k in weights.indices) {
+                        val color=input[sy*sw+firstX+k]
+                        val aw=weights[k]*wy*((color ushr 24) and 255)
+                        alpha+=aw
+                        red+=aw*((color ushr 16) and 255)
+                        green+=aw*((color ushr 8) and 255)
+                        blue+=aw*(color and 255)
+                    }
+                }
+                if(alpha>0.0) {
+                    val a=(alpha/area).roundToInt().coerceIn(0,255)
+                    val r=(red/alpha).roundToInt().coerceIn(0,255)
+                    val g=(green/alpha).roundToInt().coerceIn(0,255)
+                    val b=(blue/alpha).roundToInt().coerceIn(0,255)
+                    output[y*dw+x]=Color.argb(a,r,g,b)
+                }
+            }
+        }
+        return Bitmap.createBitmap(output,dw,dh,Bitmap.Config.ARGB_8888).apply {setHasMipMap(true)}
     }
 }
