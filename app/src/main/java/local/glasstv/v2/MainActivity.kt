@@ -1,409 +1,654 @@
 package local.glasstv.v2
 
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
-import android.os.Bundle
 import android.content.Intent
 import android.content.pm.ResolveInfo
-import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.Bitmap
-import android.graphics.ImageDecoder
+import android.graphics.*
 import android.graphics.drawable.GradientDrawable
-import android.view.*
-import android.widget.*
-import android.util.TypedValue
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.TextUtils
+import android.util.TypedValue
+import android.view.*
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
+import android.widget.*
 import java.io.File
+import java.util.concurrent.Executors
+import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("glass_settings", MODE_PRIVATE) }
     private val photo by lazy { File(filesDir,"wallpaper.jpg") }
-    private lateinit var backdrop: ImageView
-    private val apps = mutableListOf<ResolveInfo>()
-    private val tiles = mutableListOf<View>()
-    private val controls = mutableListOf<View>()
-    private var scale = 1f
-    private lateinit var focusFrame: View
-    private var focusX=0f
-    private var focusY=0f
-    private var velocityX=0f
-    private var velocityY=0f
-    private var targetX=0f
-    private var targetY=0f
-    private var frameTime=0L
-    private var tracking=false
-    private var focusTarget: View?=null
-    private var weatherLabel:TextView?=null
-    private var weatherRequest=0
-    private fun refreshWeather() {
-        val request=++weatherRequest
-        val city=prefs.getString("weather_city","Москва").orEmpty()
-        weatherLabel?.text="$city · …"
-        Thread {
-            fun json(url:String):org.json.JSONObject {
-                val c=java.net.URL(url).openConnection() as java.net.HttpURLConnection
-                c.connectTimeout=8000; c.readTimeout=8000
-                try { return org.json.JSONObject(c.inputStream.bufferedReader().use { it.readText() }) } finally { c.disconnect() }
-            }
-            val result=try {
-                val encoded=java.net.URLEncoder.encode(city,"UTF-8")
-                val place=json("https://geocoding-api.open-meteo.com/v1/search?name=$encoded&count=1&language=ru").getJSONArray("results").getJSONObject(0)
-                val lat=place.getDouble("latitude"); val lon=place.getDouble("longitude")
-                val current=json("https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&current=temperature_2m,weather_code").getJSONObject("current")
-                val code=current.getInt("weather_code")
-                val symbol=when(code) { 0 -> "☀"; 1,2,3 -> "☁"; 45,48 -> "≋"; in 71..77,85,86 -> "❄"; in 95..99 -> "ϟ"; else -> "☂" }
-                "$city  $symbol  "+kotlin.math.round(current.getDouble("temperature_2m")).toInt()+"°C"
-            } catch(e:Exception) { "$city · нет данных" }
-            runOnUiThread { if(request==weatherRequest && !isDestroyed) weatherLabel?.text=result }
-        }.start()
-    }
-    private val weatherHandler=android.os.Handler(android.os.Looper.getMainLooper())
-    private val weatherRefresh=object:Runnable {
-        override fun run() { refreshWeather(); weatherHandler.postDelayed(this,1800000) }
-    }
-    private fun weatherSettings() {
-        val field=EditText(this).apply { setSingleLine(true); setText(prefs.getString("weather_city","Москва")) }
-        AlertDialog.Builder(this).setTitle("Город для погоды").setView(field).setPositiveButton("Сохранить") { _,_ ->
-            val city=field.text.toString().trim()
-            if(city.isNotEmpty()) { prefs.edit().putString("weather_city",city).apply(); refreshWeather() }
-        }.setNegativeButton("Отмена",null).show()
-    }
-    private val cols = 8
+    private val io=Executors.newSingleThreadExecutor()
+    private val network=Executors.newSingleThreadExecutor()
+    private lateinit var root:FrameLayout
+    private lateinit var backdrop:ImageView
+    private lateinit var weatherCity:TextView
+    private lateinit var weatherTemp:TextView
+    private lateinit var weatherCondition:TextView
+    private lateinit var weatherGlyph:View
+    private lateinit var scroll:ScrollView
+    private lateinit var grid:FrameLayout
+    private var ring:FocusRing?=null
+    private val glassViews=mutableListOf<View>()
+    private val gridGlass=mutableListOf<View>()
+    private val headerControls=mutableListOf<View>()
+    private val tabs=mutableListOf<TextView>()
+    private val tileViews=mutableListOf<Tile>()
+    private val apps=mutableListOf<ResolveInfo>()
+    private val icons=mutableMapOf<String,Bitmap>()
+    private var allApps=false
+    private var moving:String?=null
+    private var focusFav:String?=null
+    private var focusAll:String?=null
+    private var unit=1f
+    private var wallpaperGeneration=0
+    private var wallpaperArt:HorizonArt.Wallpaper?=null
     private var vpnIcon:View?=null
-    private val vpnHandler=android.os.Handler(android.os.Looper.getMainLooper())
-    private fun vpnActive():Boolean = try {
-        val cm=getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
-        cm.allNetworks.any { cm.getNetworkCapabilities(it)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)==true }
-    } catch(e:Exception) { false }
-    private val vpnRefresh=object:Runnable {
-        override fun run() { vpnIcon?.invalidate(); vpnHandler.postDelayed(this,2000) }
-    }
-    override fun onResume() { super.onResume(); vpnHandler.removeCallbacks(vpnRefresh); vpnHandler.post(vpnRefresh); weatherHandler.removeCallbacks(weatherRefresh); weatherHandler.post(weatherRefresh) }
-    override fun onPause() { vpnHandler.removeCallbacks(vpnRefresh); weatherHandler.removeCallbacks(weatherRefresh); super.onPause() }
-    private fun followFocus(box:View,root:FrameLayout) {
-        focusTarget=box
-        val a=IntArray(2); val b=IntArray(2)
-        box.getLocationInWindow(a); root.getLocationInWindow(b)
-        targetX=(a[0]-b[0]).toFloat(); targetY=(a[1]-b[1]).toFloat()
-        if(focusFrame.visibility!=View.VISIBLE) {
-            focusX=targetX; focusY=targetY; velocityX=0f; velocityY=0f
-            focusFrame.visibility=View.VISIBLE
-        }
-        if(tracking) return
-        tracking=true; frameTime=0L
-        val frame=focusFrame
-        val callback=object: Choreographer.FrameCallback {
-            override fun doFrame(t:Long) {
-                if(frame!==focusFrame) return
-                if(frame.visibility!=View.VISIBLE) { tracking=false; return }
-                val dt=if(frameTime==0L) .016f else ((t-frameTime)/1e9f).coerceIn(.001f,.032f)
-                frameTime=t
-                focusTarget?.getLocationInWindow(a); root.getLocationInWindow(b)
-                targetX=(a[0]-b[0]).toFloat(); targetY=(a[1]-b[1]).toFloat()
-                velocityX+=(targetX-focusX)*220f*dt; velocityY+=(targetY-focusY)*220f*dt
-                val damping=kotlin.math.exp((-16f*dt).toDouble()).toFloat()
-                velocityX*=damping; velocityY*=damping
-                focusX+=velocityX*dt; focusY+=velocityY*dt
-                frame.translationX=focusX; frame.translationY=focusY
-                if(kotlin.math.abs(targetX-focusX)+kotlin.math.abs(targetY-focusY)+kotlin.math.abs(velocityX)+kotlin.math.abs(velocityY)<.5f) {
-                    frame.translationX=targetX; frame.translationY=targetY; tracking=false
-                } else Choreographer.getInstance().postFrameCallback(this)
-            }
-        }
-        Choreographer.getInstance().postFrameCallback(callback)
-    }
-    private var allApps = false
-    private var moving: String? = null
-    private val visibleApps = mutableListOf<ResolveInfo>()
-    private fun p(n:Int) = (n*scale).toInt().coerceAtLeast(1)
-    private fun label(s:CharSequence, size:Int) = TextView(this).apply {
-        text=s; setTextColor(Color.WHITE)
-        setTextSize(TypedValue.COMPLEX_UNIT_PX,p(size).toFloat())
-        gravity=Gravity.CENTER
-        maxLines=1; ellipsize=TextUtils.TruncateAt.END
-    }
-    private fun glass(f:Boolean) = GradientDrawable(
-        GradientDrawable.Orientation.TL_BR,
-        if(f) intArrayOf(0x30FFFFFF,0x10FFFFFF) else intArrayOf(0x18FFFFFF,0x05FFFFFF)
-    ).apply {
-        cornerRadius=p(30).toFloat()
-        setStroke(p(1),if(f) 0xCCFFFFFF.toInt() else 0x44FFFFFF)
-    }
+    private var vpnConnected=false
+    private var weatherCode=3
+    private var weatherRequest=0
+    private var weatherCityLoaded=""
+    private var weatherUpdated=0L
+    private val handler=Handler(Looper.getMainLooper())
+    private val favoritesKey="favorites_v1"
+    private val defaultOrder=listOf("com.happproxy","top.rootu.lampa","com.vk.tv",
+        "com.google.android.youtube.tv","com.google.android.youtube","ru.kinopoisk.tv",
+        "ru.ivi.client","ru.rutube.app.tv","ru.rutube.app","ru.rt.video.app.tv","net.gtvbox.vimuhd")
+    private data class Tile(val app:ResolveInfo,val view:FrameLayout,val box:FrameLayout,
+                            val logo:ImageView,val title:TextView,val cx:Float,val cy:Float,
+                            val side:Float,val corner:Float)
+    private fun p(n:Number)=(n.toFloat()*unit).roundToInt()
+    private fun pkg(a:ResolveInfo)=a.activityInfo.packageName
+    private val columns get()=if(allApps) 8 else 6
+
     override fun onCreate(state:Bundle?) {
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
         window.decorView.systemUiVisibility=5894
-        home()
-    }
-    private fun loadApps() {
-        val hidden=prefs.getStringSet("hidden",emptySet()).orEmpty()
-        val order=prefs.getString("order","").orEmpty().split("|")
-        apps.clear()
-        apps.addAll(listOf(Intent.CATEGORY_LEANBACK_LAUNCHER,Intent.CATEGORY_LAUNCHER)
-            .flatMap { packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(it),0) }
-            .filter { it.activityInfo.packageName !in setOf(packageName,"local.merak.home","local.glasstv.launcher","flar2.homebutton") }
-            .distinctBy { it.activityInfo.packageName }
-            .sortedWith(compareBy<ResolveInfo> { order.indexOf(it.activityInfo.packageName).let { n -> if(n<0) Int.MAX_VALUE else n } }.thenBy { it.loadLabel(packageManager).toString().lowercase() }))
-    }
-    private fun home(focus:String?=null, tabFocus:Boolean=false) {
         val dm=resources.displayMetrics
-        scale=minOf(dm.widthPixels/1920f,dm.heightPixels/1080f)
-        loadApps(); tiles.clear(); controls.clear()
-        visibleApps.clear()
-        val hidden=prefs.getStringSet("hidden",emptySet()).orEmpty()
-        visibleApps.addAll(apps.filter { allApps || it.activityInfo.packageName !in hidden })
-        val root=FrameLayout(this).apply {
-            background=GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(0xFF172E45.toInt(),0xFF303B57.toInt(),0xFF191426.toInt()))
-        }
-        backdrop=ImageView(this).apply { scaleType=ImageView.ScaleType.CENTER_CROP }
-        root.addView(backdrop,FrameLayout.LayoutParams(-1,-1))
-        wallpaper()
-        root.addView(View(this).apply { setBackgroundColor(0x33000000) },FrameLayout.LayoutParams(-1,-1))
-        val body=LinearLayout(this).apply {
-            orientation=LinearLayout.VERTICAL
-            setPadding(p(64),p(42),p(64),p(42))
-            clipChildren=true; clipToPadding=true
-        }
-        root.addView(body,FrameLayout.LayoutParams(-1,-1))
-        val header=LinearLayout(this).apply { gravity=Gravity.CENTER_VERTICAL }
-        body.addView(header,LinearLayout.LayoutParams(-1,p(130)))
-        val time=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
-        header.addView(time,LinearLayout.LayoutParams(0,-2,1f))
-        time.addView(TextClock(this).apply {
-            format24Hour="HH:mm"; format12Hour="HH:mm"
-            setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_PX,p(62).toFloat())
-            typeface=Typeface.create("sans-serif-light",0)
-        })
-        time.addView(TextClock(this).apply {
-            format24Hour="EEEE, d MMMM"; format12Hour="EEEE, d MMMM"
-            setTextColor(0xCCFFFFFF.toInt()); setTextSize(TypedValue.COMPLEX_UNIT_PX,p(25).toFloat())
-        })
-        weatherLabel=label("Москва · …",25).apply { setPadding(p(12),0,p(24),0) }
-        header.addView(weatherLabel,LinearLayout.LayoutParams(p(330),p(76)))
-        refreshWeather()
-        control(header,"VPN") { val a=apps.firstOrNull { it.activityInfo.packageName=="com.happproxy" }; if(a!=null) launch(a) else toast("Happ не найден") }
-        control(header,"Фон") { pick() }
-        control(header,"Настройки") { settings() }
-        val tabs=LinearLayout(this)
-        body.addView(tabs,LinearLayout.LayoutParams(-1,p(68)))
-        listOf("Избранное","Все приложения").forEachIndexed { i,name ->
-            val tab=label(name,25).apply { id=View.generateViewId(); isFocusable=true; isClickable=true; background=glass(allApps==(i==1)) }
-            tabs.addView(tab,LinearLayout.LayoutParams(p(260),p(58)).apply { rightMargin=p(16) })
-            tab.setOnFocusChangeListener { _,f -> tab.background=glass(f); tab.alpha=if(f || allApps==(i==1)) 1f else .65f }
-            tab.setOnClickListener { allApps=i==1; home(tabFocus=true) }
-            controls.add(tab)
-        }
-        val scroll=ScrollView(this).apply { isVerticalFadingEdgeEnabled=true; setFadingEdgeLength(p(64)); isFocusable=false; isVerticalScrollBarEnabled=false; clipChildren=true; clipToPadding=true }
-        body.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
-        val grid=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; clipChildren=false; clipToPadding=false; setPadding(0,p(24),0,p(24)) }
-        scroll.addView(grid)
-        val side=p(154)
-        tracking=false; focusTarget=null
-        focusFrame=View(this).apply { visibility=View.INVISIBLE; isFocusable=false; isClickable=false; background=GradientDrawable().apply { cornerRadius=p(30).toFloat(); setColor(Color.TRANSPARENT); setStroke(p(1),0xDDFFFFFF.toInt()) } }
-        root.addView(focusFrame,FrameLayout.LayoutParams(side,side))
-        scroll.setOnScrollChangeListener { _,_,_,_,_ -> focusTarget?.let { followFocus(it,root) } }
-        visibleApps.chunked(cols).forEach { group ->
-            val row=LinearLayout(this).apply { clipChildren=false; clipToPadding=false }
-            grid.addView(row,LinearLayout.LayoutParams(-1,p(218)))
-            group.forEach { app ->
-                val tile=LinearLayout(this).apply {
-                    id=View.generateViewId(); orientation=LinearLayout.VERTICAL; gravity=Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                    isFocusable=true; isClickable=true; clipChildren=false
-                    contentDescription=app.loadLabel(packageManager).toString()
-                }
-                row.addView(tile,LinearLayout.LayoutParams(0,-1,1f))
-                val box=FrameLayout(this).apply { background=glass(false) }
-                tile.addView(box,LinearLayout.LayoutParams(side,side))
-                val symbol=appSymbol(app)
-                box.addView(symbol,FrameLayout.LayoutParams(p(100),p(100),Gravity.CENTER))
-                tile.addView(label(app.loadLabel(packageManager),23).apply { setPadding(p(6),p(12),p(6),0) },LinearLayout.LayoutParams(-1,-2))
-                var colorAnimator:android.animation.ValueAnimator?=null
-                tile.setOnFocusChangeListener { v,f ->
-                    box.background=glass(f)
-                    val from=(symbol.tag as? Float) ?: 0f
-                    colorAnimator?.cancel()
-                    val animator=android.animation.ValueAnimator.ofFloat(from,if(f) 1f else 0f).apply {
-                        duration=300
-                        addUpdateListener { val sat=it.animatedValue as Float; symbol.tag=sat; symbol.colorFilter=android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix().apply { setSaturation(sat) }) }
-                    }
-                    colorAnimator=animator; animator.start()
-                    if(f) box.post { if(v.hasFocus()) followFocus(box,root) } else if(focusTarget===box) { box.post { if(focusTarget===box && !v.hasFocus()) { focusTarget=null; focusFrame.visibility=View.INVISIBLE } } }
-                    v.animate().scaleX(if(f) 1.025f else 1f).scaleY(if(f) 1.07f else 1f).setDuration(if(f) 350 else 400).setInterpolator(android.view.animation.OvershootInterpolator(1.3f)).start()
-                    v.translationZ=if(f) p(8).toFloat() else 0f
-                }
-                tile.setOnClickListener {
-                    val source=moving
-                    if(source!=null) {
-                        val order=apps.map { it.activityInfo.packageName }.toMutableList()
-                        val target=order.indexOf(app.activityInfo.packageName)
-                        order.remove(source); order.add(target.coerceIn(0,order.size),source)
-                        prefs.edit().putString("order",order.joinToString("|")).apply()
-                        moving=null; home(source)
-                    } else launch(app)
-                }
-                tile.setOnLongClickListener { menu(app); true }
-                tiles.add(tile)
+        unit=minOf(dm.widthPixels/1280f,dm.heightPixels/720f)
+        focusFav=prefs.getString("last_fav_focus",null)
+        focusAll=prefs.getString("last_all_focus",null)
+        loadApps()
+        buildHome()
+        loadWallpaper()
+    }
+
+    private fun loadApps():Boolean {
+        val old=apps.map(::pkg)
+        val order=prefs.getString("order","").orEmpty().split("|")
+        val discovered=listOf(Intent.CATEGORY_LEANBACK_LAUNCHER,Intent.CATEGORY_LAUNCHER)
+            .flatMap { category -> packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(category),0) }
+            .filter { pkg(it) !in setOf(packageName,"local.merak.home","local.glasstv.launcher","flar2.homebutton") }
+            .distinctBy(::pkg)
+        if(!prefs.contains(favoritesKey)) {
+            val initial=if(prefs.contains("hidden")) {
+                val hidden=prefs.getStringSet("hidden",emptySet()).orEmpty()
+                discovered.map(::pkg).filterNot { it in hidden }.toSet()
+            } else {
+                val available=discovered.map(::pkg).toSet()
+                defaultOrder.filter { it in available }.take(6).toSet()
             }
-            repeat(cols-group.size) { row.addView(View(this),LinearLayout.LayoutParams(0,1,1f)) }
+            prefs.edit().putStringSet(favoritesKey,initial).apply()
         }
-        val headerControls=controls.take(3)
-        val tabControls=controls.drop(3)
-        headerControls.forEachIndexed { i,v ->
-            v.nextFocusLeftId=headerControls[(i-1).coerceAtLeast(0)].id
-            v.nextFocusRightId=headerControls[(i+1).coerceAtMost(2)].id
-            v.nextFocusUpId=v.id
-            v.nextFocusDownId=tabControls[1].id
-        }
-        tabControls.forEachIndexed { i,v ->
-            v.nextFocusLeftId=tabControls[(i-1).coerceAtLeast(0)].id
-            v.nextFocusRightId=tabControls[(i+1).coerceAtMost(1)].id
-            v.nextFocusUpId=headerControls[0].id
-            v.nextFocusDownId=tiles.getOrNull(if(i==0) 0 else minOf(2,tiles.lastIndex))?.id ?: v.id
-        }
-        tiles.forEachIndexed { i,v ->
-            v.nextFocusLeftId=tiles[if(i%cols>0) i-1 else i].id
-            v.nextFocusRightId=tiles[if(i%cols<cols-1 && i+1<tiles.size) i+1 else i].id
-            v.nextFocusUpId=if(i>=cols) tiles[i-cols].id else tabControls[if(i%cols<2) 0 else 1].id
-            v.nextFocusDownId=tiles[if(i+cols<tiles.size) i+cols else if(i/cols<tiles.lastIndex/cols) tiles.lastIndex else i].id
-        }
-        setContentView(root)
-        val index=visibleApps.indexOfFirst { it.activityInfo.packageName==focus }
-        (if(tabFocus) tabControls[if(allApps) 1 else 0] else tiles.getOrNull(index) ?: tiles.firstOrNull() ?: tabControls[0]).requestFocus()
+        val favorites=favorites()
+        apps.clear()
+        apps.addAll(discovered.sortedWith(compareBy<ResolveInfo> {
+            if(pkg(it) in favorites) 0 else 1
+        }.thenBy {
+            val index=order.indexOf(pkg(it))
+            if(index>=0) index else if(pkg(it) in favorites) {
+                defaultOrder.indexOf(pkg(it)).let { n->if(n>=0) 10000+n else Int.MAX_VALUE }
+            } else Int.MAX_VALUE
+        }.thenBy { it.loadLabel(packageManager).toString().lowercase() }))
+        return old!=apps.map(::pkg)
     }
-    private fun appSymbol(app:ResolveInfo):ImageView = ImageView(this).apply {
-        val original=app.loadIcon(packageManager)
-        setImageDrawable(if(original is android.graphics.drawable.AdaptiveIconDrawable) original.foreground else original)
-        colorFilter=android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix().apply { setSaturation(0f) })
-        scaleType=ImageView.ScaleType.FIT_CENTER
+    private fun favorites()=prefs.getStringSet(favoritesKey,emptySet()).orEmpty()
+    private fun putFavorites(value:Set<String>) {
+        // Keep the previous schema in sync so an older build can read the same preferences.
+        prefs.edit().putStringSet(favoritesKey,value)
+            .putStringSet("hidden",apps.map(::pkg).filterNot { it in value }.toSet()).apply()
     }
-    private fun control(parent:LinearLayout,name:String,action:()->Unit) {
-        val v=object: View(this) {
-            private val pen=android.graphics.Paint(3)
-            override fun onDraw(c:android.graphics.Canvas) {
-                super.onDraw(c)
-                c.save()
-                c.translate(width/2f,height/2f)
-                c.scale(width/48f,height/48f)
-                pen.color=Color.WHITE
-                pen.style=android.graphics.Paint.Style.STROKE
-                pen.strokeWidth=1.8f
-                pen.strokeCap=android.graphics.Paint.Cap.ROUND
-                pen.strokeJoin=android.graphics.Paint.Join.ROUND
-                val path=android.graphics.Path()
-                when(name) {
-                    "VPN" -> {
-                        path.moveTo(0f,-12f); path.lineTo(10f,-8f); path.lineTo(9f,3f)
-                        path.quadTo(7f,9f,0f,13f); path.quadTo(-7f,9f,-9f,3f)
-                        path.lineTo(-10f,-8f); path.close(); c.drawPath(path,pen)
-                        if(vpnActive()) { pen.color=0xFF75E5B1.toInt(); c.drawLine(-4f,0f,-1f,3f,pen); c.drawLine(-1f,3f,5f,-4f,pen) } else { pen.color=0xFFB0BBCB.toInt(); c.drawLine(-4f,0f,4f,0f,pen) }
-                    }
-                    "Фон" -> {
-                        c.drawRoundRect(-12f,-10f,12f,10f,3f,3f,pen)
-                        c.drawCircle(5f,-4f,2f,pen)
-                        path.moveTo(-11f,6f); path.lineTo(-4f,-2f); path.lineTo(2f,5f)
-                        path.lineTo(6f,1f); path.lineTo(11f,7f); c.drawPath(path,pen)
-                    }
-                    else -> {
-                        for(i in 0 until 32) {
-                            val a=i*Math.PI/16
-                            val r=if(i%4==0 || i%4==3) 9.5 else 12.0
-                            val x=(kotlin.math.cos(a)*r).toFloat()
-                            val y=(kotlin.math.sin(a)*r).toFloat()
-                            if(i==0) path.moveTo(x,y) else path.lineTo(x,y)
-                        }
-                        path.close(); c.drawPath(path,pen); c.drawCircle(0f,0f,4f,pen)
+    private fun place(parent:FrameLayout,v:View,x:Number,y:Number,w:Number,h:Number) {
+        parent.addView(v,FrameLayout.LayoutParams(p(w),p(h)).apply {leftMargin=p(x);topMargin=p(y)})
+    }
+    private fun text(s:CharSequence,size:Number,weight:Boolean=false,center:Boolean=false):TextView =
+        TextView(this).apply {
+            text=s;setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_PX,p(size).toFloat())
+            typeface=Typeface.create(if(weight) "sans-serif-medium" else "sans-serif",Typeface.NORMAL)
+            includeFontPadding=false;gravity=if(center) Gravity.CENTER else Gravity.CENTER_VERTICAL
+            maxLines=1;ellipsize=TextUtils.TruncateAt.END
+            setShadowLayer(p(3).toFloat(),0f,p(1).toFloat(),0x700B1F16)
+        }
+
+    private fun surface(view:View,corner:Float,inGrid:Boolean=false):GlassSurface {
+        val g=GlassSurface(view,root,{wallpaperArt?.glass},unit,corner)
+        view.background=g
+        if(inGrid)gridGlass.add(view) else glassViews.add(view)
+        return g
+    }
+
+    private fun buildHome() {
+        val outer=FrameLayout(this).apply {setBackgroundColor(0xFF10251B.toInt()); clipChildren=true}
+        root=FrameLayout(this).apply {setBackgroundColor(0xFF27482C.toInt());clipChildren=true}
+        outer.addView(root,FrameLayout.LayoutParams(p(1280),p(720),Gravity.CENTER))
+        backdrop=ImageView(this).apply {scaleType=ImageView.ScaleType.FIT_XY;importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO}
+        root.addView(backdrop,FrameLayout.LayoutParams(-1,-1))
+        scroll=ScrollView(this).apply {
+            isFillViewport=false;isVerticalScrollBarEnabled=false
+            isVerticalFadingEdgeEnabled=true;setFadingEdgeLength(p(20))
+            isFocusable=false;isFocusableInTouchMode=false;clipChildren=true;clipToPadding=true
+            overScrollMode=View.OVER_SCROLL_NEVER
+            descendantFocusability=ViewGroup.FOCUS_AFTER_DESCENDANTS
+        }
+        place(root,scroll,44,220,1192,475)
+        val clock=TextClock(this).apply {
+            format24Hour="HH:mm";format12Hour="HH:mm"
+            setTextColor(Color.WHITE);setTextSize(TypedValue.COMPLEX_UNIT_PX,p(61).toFloat())
+            typeface=Typeface.create("sans-serif-light",Typeface.NORMAL)
+            includeFontPadding=false;gravity=Gravity.CENTER_VERTICAL
+            letterSpacing=-.035f
+        }
+        place(root,clock,52,35,400,64)
+        val date=TextClock(this).apply {
+            format24Hour="EEEE, d MMMM";format12Hour="EEEE, d MMMM"
+            setTextColor(Color.WHITE);setTextSize(TypedValue.COMPLEX_UNIT_PX,p(17).toFloat())
+            includeFontPadding=false;gravity=Gravity.CENTER_VERTICAL
+            setShadowLayer(p(3).toFloat(),0f,p(1).toFloat(),0x700B1F16)
+        }
+        place(root,date,54,101,440,25)
+        weatherGlyph=object:View(this) {
+            val pen=Paint(Paint.ANTI_ALIAS_FLAG)
+            override fun onDraw(c:Canvas) {
+                c.save();c.scale(width/36f,height/36f)
+                pen.color=0xFFFFF1B3.toInt()
+                if(weatherCode in 0..2)c.drawCircle(if(weatherCode==0)18f else 12f,if(weatherCode==0)18f else 12f,if(weatherCode==0)11f else 7f,pen)
+                if(weatherCode!=0) {
+                    pen.color=Color.WHITE
+                    c.drawCircle(12f,21f,7f,pen);c.drawCircle(19f,18f,9f,pen);c.drawCircle(27f,22f,5f,pen)
+                    c.drawRoundRect(6f,20f,32f,28f,4f,4f,pen)
+                    if(weatherCode>=51) {
+                        pen.color=0xFFC7F0FE.toInt();pen.strokeWidth=1.5f
+                        for(i in 0..2)c.drawLine(12f+i*7,30f,10f+i*7,34f,pen)
                     }
                 }
                 c.restore()
             }
-        }.apply { id=View.generateViewId(); isFocusable=true; isClickable=true; contentDescription=name; background=glass(false) }
-        parent.addView(v,LinearLayout.LayoutParams(p(76),p(76)).apply { leftMargin=p(16) })
-        v.setOnFocusChangeListener { _,f -> v.background=glass(f) }
-        v.setOnClickListener { action() }; controls.add(v)
-        if(name=="VPN") vpnIcon=v
+        }
+        place(root,weatherGlyph,864,49,36,36)
+        weatherTemp=text("—°",29,center=true);place(root,weatherTemp,897,51,43,42)
+        weatherCity=text(prefs.getString("weather_city","Москва").orEmpty(),14)
+        place(root,weatherCity,941,51,103,21)
+        weatherCondition=text("Загрузка…",12).apply {alpha=.85f}
+        place(root,weatherCondition,941,71,103,18)
+        control("VPN",1049) {
+            val app=apps.firstOrNull {pkg(it)=="com.happproxy"}
+            if(app!=null)launch(app) else toast("Happ не найден")
+        }
+        control("Фон",1113) { wallpaperSettings() }
+        control("Настройки",1177) { settings() }
+        listOf("Избранное","Все приложения").forEachIndexed { i,name ->
+            val v=text(name,15,center=true).apply {id=View.generateViewId();isFocusable=true;isClickable=true}
+            place(root,v,if(i==0)52 else 194,155,if(i==0)132 else 172,43)
+            val background=surface(v,22f)
+            background.selected=i==0
+            v.setOnFocusChangeListener { _,f -> background.focused=f; if(f)ring?.conceal() }
+            v.setOnClickListener { switchTab(i==1) }
+            tabs.add(v)
+        }
+        setContentView(outer)
+        rebuildGrid(focusFav,false)
     }
+
+    private fun switchTab(value:Boolean) {
+        if(value!=allApps) {
+            allApps=value;moving=null
+            rebuildGrid(if(value)focusAll else focusFav,true)
+        } else tabs[if(value)1 else 0].requestFocus()
+    }
+
+    private fun rebuildGrid(preferred:String?=null,tabFocus:Boolean=false) {
+        ring?.conceal();scroll.removeAllViews();tileViews.clear();gridGlass.clear()
+        scroll.scrollTo(0,0)
+        tabs.forEachIndexed { i,t -> (t.background as? GlassSurface)?.selected=(allApps==(i==1)); t.isSelected=(allApps==(i==1)) }
+        grid=FrameLayout(this).apply {clipChildren=false;clipToPadding=false;isFocusable=false}
+        val list=apps.filter {allApps || pkg(it) in favorites()}
+        val cols=columns
+        val rows=(list.size+cols-1)/cols
+        val side=if(allApps)112f else 145f
+        val gap=if(allApps)17f else 26f
+        val corner=if(allApps)26f else 34f
+        val rowHeight=if(allApps)158 else 187
+        val top=if(allApps)15 else maxOf(15,264-(rows-1)*rowHeight)
+        val height=maxOf(475,top+rows*rowHeight+if(allApps)24 else 12)
+        scroll.addView(grid,ScrollView.LayoutParams(-1,p(height)))
+        val cell=(1176f-gap*(cols-1))/cols
+        list.forEachIndexed { index,app ->
+            val cx=8f+cell/2+(index%cols)*(cell+gap)
+            val y=top+(index/cols)*rowHeight
+            val tile=FrameLayout(this).apply {
+                id=View.generateViewId();isFocusable=true;isClickable=true;isLongClickable=true
+                clipChildren=false;clipToPadding=false
+                contentDescription=app.loadLabel(packageManager).toString()
+                descendantFocusability=ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            }
+            place(grid,tile,cx-cell/2,y,cell,rowHeight-4)
+            val box=FrameLayout(this).apply {clipChildren=false;clipToPadding=false}
+            place(tile,box,(cell-side)/2,0,side,side)
+            val bg=surface(box,corner,true)
+            val logo=ImageView(this).apply {
+                importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                scaleType=ImageView.ScaleType.FIT_CENTER
+                val key=pkg(app)
+                val icon=icons[key] ?: try {LogoArt.load(this@MainActivity,app).also{icons[key]=it}}
+                    catch(e:Exception) {null}
+                if(icon!=null)setImageBitmap(icon) else setImageDrawable(app.loadIcon(packageManager))
+                colorFilter=LogoArt.filters[0]
+            }
+            val logoSide=p(if(allApps)67 else 86)
+            box.addView(logo,FrameLayout.LayoutParams(logoSide,logoSide,Gravity.CENTER))
+            val title=text(app.loadLabel(packageManager),if(allApps)13 else 17,center=true).apply {alpha=.90f}
+            place(tile,title,1,side+if(allApps)8 else 12,cell-2,if(allApps)26 else 30)
+            val item=Tile(app,tile,box,logo,title,p(cx).toFloat(),p(y+side/2).toFloat(),p(side).toFloat(),p(corner).toFloat())
+            tileViews.add(item)
+            var colorAnimator:ValueAnimator?=null
+            var saturation=0f
+            tile.setOnFocusChangeListener { _,f ->
+                bg.selected=f
+                colorAnimator?.cancel()
+                colorAnimator=ValueAnimator.ofFloat(saturation,if(f)1f else 0f).apply {
+                    duration=230;interpolator=DecelerateInterpolator()
+                    addUpdateListener {
+                        saturation=it.animatedValue as Float
+                        logo.colorFilter=LogoArt.filters[(saturation*20).roundToInt().coerceIn(0,20)]
+                    }
+                    start()
+                }
+                box.animate().cancel()
+                box.animate().scaleX(if(f)1.08f else 1f).scaleY(if(f)1.08f else 1f)
+                    .setInterpolator(OvershootInterpolator(.72f)).setDuration(380).start()
+                title.alpha=if(f)1f else .90f
+                title.typeface=Typeface.create(if(f)"sans-serif-medium" else "sans-serif",Typeface.NORMAL)
+                tile.translationZ=if(f)p(2).toFloat() else 0f
+                if(f) {
+                    if(allApps)focusAll=pkg(app) else focusFav=pkg(app)
+                    ring?.move(item.cx,item.cy,item.side,item.corner)
+                    reveal(item)
+                }
+                // Focus loss never hides the ring. The new tile receives its target
+                // during the same D-pad event. Header and tabs conceal it explicitly.
+            }
+            tile.setOnLongClickListener { appMenu(app);true }
+            tile.setOnClickListener {
+                val source=moving
+                if(source!=null) {
+                    if(source!=pkg(app)) {
+                        val order=apps.map(::pkg).toMutableList()
+                        val target=order.indexOf(pkg(app))
+                        order.remove(source);order.add(target.coerceIn(0,order.size),source)
+                        prefs.edit().putString("order",order.joinToString("|")).apply()
+                    }
+                    moving=null;loadApps();rebuildGrid(source)
+                } else launch(app)
+            }
+        }
+        if(list.isEmpty()) {
+            val empty=text(if(allApps)"Приложения не найдены" else "Добавьте приложения в избранное",17,center=true)
+            place(grid,empty,8,330,1176,70)
+        }
+        ring=FocusRing(this,unit).apply {elevation=p(6).toFloat()}
+        grid.addView(requireNotNull(ring),FrameLayout.LayoutParams(-1,-1))
+        wireDirections()
+        val destination=if(tabFocus)tabs[if(allApps)1 else 0] else
+            tileViews.firstOrNull {pkg(it.app)==preferred}?.view ?: tileViews.firstOrNull()?.view ?: tabs[if(allApps)1 else 0]
+        destination.requestFocus()
+        tileViews.firstOrNull {it.view.hasFocus()}?.let { item ->
+            ring?.move(item.cx,item.cy,item.side,item.corner);reveal(item)
+        }
+    }
+
+    private fun reveal(item:Tile) {
+        // Scroll only after the target row and its label have been measured.
+        scroll.post {
+            if(!item.view.hasFocus() || item.view.parent!==grid)return@post
+            val margin=p(15)
+            val top=item.view.top-margin
+            val bottom=item.view.bottom+margin
+            val current=scroll.scrollY
+            val max=(grid.height-scroll.height).coerceAtLeast(0)
+            val target=when {top<current ->top;bottom>current+scroll.height -> bottom-scroll.height;else->current}.coerceIn(0,max)
+            if(target!=current)scroll.smoothScrollTo(0,target)
+        }
+    }
+
+    private fun rememberedTile():View? {
+        val key=if(allApps)focusAll else focusFav
+        return tileViews.firstOrNull {pkg(it.app)==key}?.view ?: tileViews.firstOrNull()?.view
+    }
+
+    private fun wireDirections() {
+        val active=tabs[if(allApps)1 else 0]
+        headerControls.forEachIndexed { i,v ->
+            v.nextFocusLeftId=headerControls[(i-1).coerceAtLeast(0)].id
+            v.nextFocusRightId=headerControls[(i+1).coerceAtMost(headerControls.lastIndex)].id
+            v.nextFocusUpId=v.id;v.nextFocusDownId=active.id
+        }
+        tabs.forEachIndexed {i,v ->
+            v.nextFocusLeftId=tabs[(i-1).coerceAtLeast(0)].id
+            v.nextFocusRightId=tabs[(i+1).coerceAtMost(1)].id
+            v.nextFocusUpId=headerControls.first().id
+            v.nextFocusDownId=rememberedTile()?.id ?: v.id
+        }
+        tileViews.forEachIndexed {i,t ->
+            val v=t.view; val cols=columns
+            v.nextFocusLeftId=tileViews[if(i%cols>0)i-1 else i].view.id
+            v.nextFocusRightId=tileViews[if(i%cols<cols-1 && i+1<tileViews.size)i+1 else i].view.id
+            v.nextFocusUpId=if(i>=cols)tileViews[i-cols].view.id else active.id
+            v.nextFocusDownId=tileViews[if(i+cols<tileViews.size)i+cols else if(i/cols<tileViews.lastIndex/cols)tileViews.lastIndex else i].view.id
+        }
+    }
+
+    override fun dispatchKeyEvent(event:KeyEvent):Boolean {
+        // Native views still handle click and long click. Explicit directions eliminate
+        // Android's geometric shortcuts between the separated header, tabs and dock.
+        if(event.action==KeyEvent.ACTION_DOWN && event.keyCode in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT) {
+            val focused=currentFocus
+            val index=tileViews.indexOfFirst {it.view===focused}
+            val ti=tabs.indexOfFirst{it===focused}
+            val hi=headerControls.indexOfFirst{it===focused}
+            val active=tabs[if(allApps)1 else 0]
+            val k=event.keyCode
+            val target:View?=when {
+                index>=0 -> {
+                    val cols=columns
+                    when(k) {
+                        KeyEvent.KEYCODE_DPAD_UP -> if(index>=cols)tileViews[index-cols].view else active
+                        KeyEvent.KEYCODE_DPAD_DOWN -> tileViews[if(index+cols<tileViews.size)index+cols else if(index/cols<tileViews.lastIndex/cols)tileViews.lastIndex else index].view
+                        KeyEvent.KEYCODE_DPAD_LEFT -> tileViews[if(index%cols>0)index-1 else index].view
+                        else -> tileViews[if(index%cols<cols-1 && index+1<tileViews.size)index+1 else index].view
+                    }
+                }
+                ti>=0 -> when(k) {
+                    KeyEvent.KEYCODE_DPAD_UP ->headerControls.first()
+                    KeyEvent.KEYCODE_DPAD_DOWN ->rememberedTile() ?: focused
+                    KeyEvent.KEYCODE_DPAD_LEFT ->tabs[(ti-1).coerceAtLeast(0)]
+                    else ->tabs[(ti+1).coerceAtMost(1)]
+                }
+                hi>=0 -> when(k) {
+                    KeyEvent.KEYCODE_DPAD_DOWN ->active
+                    KeyEvent.KEYCODE_DPAD_UP ->focused
+                    KeyEvent.KEYCODE_DPAD_LEFT ->headerControls[(hi-1).coerceAtLeast(0)]
+                    else ->headerControls[(hi+1).coerceAtMost(headerControls.lastIndex)]
+                }
+                else ->null
+            }
+            if(target!=null) {
+                val previous=scroll.scrollY
+                target.requestFocus()
+                val tile=tileViews.firstOrNull {it.view===target}
+                if(tile!=null && scroll.scrollY!=previous) {scroll.scrollTo(0,previous);reveal(tile)}
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun control(name:String,x:Int,action:()->Unit) {
+        val view=object:View(this) {
+            private val pen=Paint(Paint.ANTI_ALIAS_FLAG)
+            private val path=Path()
+            override fun onDraw(c:Canvas) {
+                super.onDraw(c);c.save()
+                c.translate(width/2f,height/2f);c.scale(width/48f,height/48f)
+                pen.color=if(name=="VPN" && vpnConnected)0xFFB4F4D1.toInt() else Color.WHITE
+                pen.style=Paint.Style.STROKE;pen.strokeWidth=1.8f
+                pen.strokeCap=Paint.Cap.ROUND;pen.strokeJoin=Paint.Join.ROUND
+                path.reset()
+                when(name) {
+                    "VPN" -> {
+                        path.moveTo(0f,-12f);path.lineTo(10f,-8f);path.lineTo(9f,3f)
+                        path.quadTo(7f,9f,0f,13f);path.quadTo(-7f,9f,-9f,3f);path.lineTo(-10f,-8f);path.close()
+                        c.drawPath(path,pen)
+                        if(vpnConnected) {
+                            c.drawLine(-4f,0f,-1f,3f,pen);c.drawLine(-1f,3f,5f,-4f,pen)
+                            pen.style=Paint.Style.FILL;c.drawCircle(15f,-17f,3f,pen)
+                        } else c.drawLine(-4f,0f,4f,0f,pen)
+                    }
+                    "Фон" -> {
+                        c.drawRoundRect(-12f,-10f,12f,10f,3f,3f,pen);c.drawCircle(-5f,-4f,2f,pen)
+                        path.moveTo(-11f,6f);path.lineTo(-4f,-2f);path.lineTo(2f,5f);path.lineTo(6f,1f);path.lineTo(11f,7f);c.drawPath(path,pen)
+                    }
+                    else -> {
+                        for(i in 0 until 32) {
+                            val a=i*Math.PI/16
+                            val r=if(i%4==0 || i%4==3)9.5 else 12.0
+                            val xx=(kotlin.math.cos(a)*r).toFloat();val yy=(kotlin.math.sin(a)*r).toFloat()
+                            if(i==0)path.moveTo(xx,yy) else path.lineTo(xx,yy)
+                        }
+                        path.close();c.drawPath(path,pen);c.drawCircle(0f,0f,4f,pen)
+                    }
+                }
+                c.restore()
+            }
+        }.apply {id=View.generateViewId();isFocusable=true;isClickable=true;contentDescription=name}
+        place(root,view,x,49,51,51)
+        val glass=surface(view,17f)
+        view.setOnFocusChangeListener {_,f->glass.focused=f;if(f)ring?.conceal()}
+        view.setOnClickListener {action()};headerControls.add(view)
+        if(name=="VPN")vpnIcon=view
+    }
+
     private fun launch(app:ResolveInfo) {
         try {
-            val category=if(app.filter?.hasCategory(Intent.CATEGORY_LEANBACK_LAUNCHER)==true) Intent.CATEGORY_LEANBACK_LAUNCHER else Intent.CATEGORY_LAUNCHER
-            startActivity(Intent(Intent.ACTION_MAIN).addCategory(category).setClassName(app.activityInfo.packageName,app.activityInfo.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        } catch(e:Exception) { toast("Не удалось открыть приложение") }
+            // Explicit component preserves the launcher activity discovered by Android.
+            val category=if(app.filter?.hasCategory(Intent.CATEGORY_LEANBACK_LAUNCHER)==true)Intent.CATEGORY_LEANBACK_LAUNCHER else Intent.CATEGORY_LAUNCHER
+            startActivity(Intent(Intent.ACTION_MAIN).addCategory(category).setClassName(pkg(app),app.activityInfo.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch(e:Exception) {toast("Не удалось открыть приложение")}
     }
-    private fun menu(app:ResolveInfo) {
-        val pkg=app.activityInfo.packageName
-        val hidden=prefs.getStringSet("hidden",emptySet()).orEmpty().toMutableSet()
+
+    private fun appMenu(app:ResolveInfo) {
+        val key=pkg(app);val favorite=key in favorites()
         val dialog=android.app.Dialog(this)
         val panel=LinearLayout(this).apply {
-            orientation=LinearLayout.VERTICAL
-            setPadding(p(24),p(20),p(24),p(20))
-            background=GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(0xFF35465D.toInt(),0xFF202737.toInt())).apply { cornerRadius=p(32).toFloat(); setStroke(p(1),0x66FFFFFF) }
+            orientation=LinearLayout.VERTICAL;setPadding(p(17),p(15),p(17),p(15))
+            background=GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(0xF02D4A3C.toInt(),0xF0142E26.toInt())).apply {
+                cornerRadius=p(25).toFloat();setStroke(p(1),0x66FFFFFF)
+            }
         }
-        panel.addView(label(app.loadLabel(packageManager),30),LinearLayout.LayoutParams(-1,p(64)))
-        val actions=listOf("Открыть","Переместить",if(pkg in hidden) "В избранное" else "Убрать из избранного","О приложении","Удалить")
-        actions.forEachIndexed { i,name ->
-            val item=label(name,26).apply { isFocusable=true; isClickable=true; gravity=Gravity.CENTER_VERTICAL; setPadding(p(24),0,p(24),0); background=glass(false) }
-            panel.addView(item,LinearLayout.LayoutParams(-1,p(66)).apply { topMargin=p(8) })
-            item.setOnFocusChangeListener { _,f -> item.background=glass(f); item.animate().scaleX(if(f) 1.025f else 1f).setDuration(250).start() }
+        val title=text(app.loadLabel(packageManager),20,true).apply {setPadding(p(13),0,p(13),0)}
+        panel.addView(title,LinearLayout.LayoutParams(-1,p(44)))
+        val actions=listOf("Открыть","Переместить",if(favorite)"Убрать из избранного" else "В избранное","О приложении","Удалить")
+        actions.forEachIndexed {i,name->
+            val item=text(name,16).apply {isFocusable=true;isClickable=true;setPadding(p(13),0,p(13),0)}
+            val normal=GradientDrawable().apply {cornerRadius=p(11).toFloat();setColor(Color.TRANSPARENT)}
+            val focused=GradientDrawable().apply {cornerRadius=p(11).toFloat();setColor(0x33FFFFFF);setStroke(p(1),0x55FFFFFF)}
+            item.background=normal
+            panel.addView(item,LinearLayout.LayoutParams(-1,p(43)).apply {topMargin=p(3)})
+            item.setOnFocusChangeListener {_,f->item.background=if(f)focused else normal}
             item.setOnClickListener {
                 dialog.dismiss()
                 when(i) {
-                    0 -> launch(app)
-                    1 -> { moving=pkg; toast("Выберите новое место и нажмите OK") }
-                    2 -> { if(pkg in hidden) hidden.remove(pkg) else hidden.add(pkg); prefs.edit().putStringSet("hidden",hidden).apply(); home(pkg) }
-                    3 -> safeStart(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:"+pkg)))
-                    4 -> safeStart(Intent(Intent.ACTION_DELETE,android.net.Uri.parse("package:"+pkg)))
+                    0->launch(app)
+                    1->{moving=key;toast("Выберите новое место и нажмите OK")}
+                    2->{
+                        val set=favorites().toMutableSet()
+                        if(favorite)set.remove(key) else set.add(key)
+                        putFavorites(set);loadApps();rebuildGrid(key)
+                    }
+                    3->safeStart(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:"+key)))
+                    4->safeStart(Intent(Intent.ACTION_DELETE,android.net.Uri.parse("package:"+key)))
                 }
             }
         }
-        dialog.setContentView(panel)
-        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
-        dialog.show()
-        dialog.window?.setLayout(p(460),-2)
-        panel.alpha=0f; panel.scaleX=.94f; panel.scaleY=.94f
-        panel.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(350).setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+        dialog.setContentView(panel);dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dialog.show();dialog.window?.setLayout(p(355),-2)
         panel.getChildAt(1).requestFocus()
     }
+
     override fun onBackPressed() {
-        if(moving!=null) { moving=null; toast("Перемещение отменено") }
-        else if(allApps) { allApps=false; home() }
+        if(moving!=null) {moving=null;toast("Перемещение отменено")}
+        else if(allApps) {allApps=false;rebuildGrid(focusFav)}
         else super.onBackPressed()
     }
-    private fun settings() {
-        AlertDialog.Builder(this).setTitle("GLASS TV 2.0").setItems(arrayOf("Выбрать фон","Сбросить фон","Показать скрытые","Сбросить порядок","Настройки Android","Обновить приложения","Город для погоды")) { _,i ->
+
+    private fun wallpaperSettings() {
+        val names=mutableListOf("Green Horizon","Выбрать фотографию")
+        if(photo.exists())names.add("Моя фотография")
+        AlertDialog.Builder(this).setTitle("Фон").setItems(names.toTypedArray()) {_,i->
             when(i) {
-                0 -> pick()
-                1 -> { photo.delete(); wallpaper() }
-                2 -> { prefs.edit().remove("hidden").apply(); home() }
-                3 -> { prefs.edit().remove("order").apply(); home() }
-                4 -> safeStart(Intent(android.provider.Settings.ACTION_SETTINGS))
-                5 -> home()
-                6 -> weatherSettings()
+                0->{prefs.edit().putBoolean("wallpaper_use_stock",true).apply();loadWallpaper()}
+                1->pick()
+                2->{prefs.edit().putBoolean("wallpaper_use_stock",false).apply();loadWallpaper()}
             }
         }.show()
     }
-    private fun safeStart(intent:Intent) { try { startActivity(intent) } catch(e:Exception) { toast("Недоступно") } }
-    private fun pick() {
-        try { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"),101) }
-        catch(e:Exception) { try { startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType("image/*"),101) } catch(ex:Exception) { toast("Нет приложения выбора фото") } }
+
+    private fun settings() {
+        AlertDialog.Builder(this).setTitle("GLASS TV 2.0").setItems(arrayOf(
+            "Фон","Город для погоды","Настройки Android","Обновить приложения","Сбросить порядок","Добавить все в избранное"
+        )) {_,i->
+            when(i) {
+                0->wallpaperSettings()
+                1->weatherSettings()
+                2->safeStart(Intent(android.provider.Settings.ACTION_SETTINGS))
+                3->{loadApps();rebuildGrid(if(allApps)focusAll else focusFav)}
+                4->{prefs.edit().remove("order").apply();loadApps();rebuildGrid(if(allApps)focusAll else focusFav)}
+                5->{putFavorites(apps.map(::pkg).toSet());loadApps();rebuildGrid(focusFav)}
+            }
+        }.show()
     }
+
+    private fun pick() {
+        try {startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"),101)}
+        catch(e:Exception) {try {startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType("image/*"),101)}catch(ex:Exception){toast("Нет приложения выбора фото")}}
+    }
+
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
-        if(requestCode!=101 || resultCode!=RESULT_OK) return
+        if(requestCode!=101 || resultCode!=RESULT_OK)return
         val uri=data?.data ?: return
-        try {
-            val bitmap=ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver,uri)) { d,info,_ ->
-                d.allocator=ImageDecoder.ALLOCATOR_SOFTWARE
-                val w=info.size.width; val h=info.size.height
-                val s=minOf(1f,3840f/w,2160f/h)
-                d.setTargetSize((w*s).toInt().coerceAtLeast(1),(h*s).toInt().coerceAtLeast(1))
+        io.execute {
+            try {
+                val bitmap=decode(ImageDecoder.createSource(contentResolver,uri))
+                val temp=File(filesDir,"wallpaper.pending")
+                temp.outputStream().use {check(bitmap.compress(Bitmap.CompressFormat.JPEG,92,it))}
+                bitmap.recycle()
+                check(temp.renameTo(photo))
+                prefs.edit().putBoolean("wallpaper_use_stock",false).apply()
+                runOnUiThread {if(!isDestroyed)loadWallpaper()}
+            } catch(e:Exception) {runOnUiThread {if(!isDestroyed)toast("Ошибка загрузки фото")}}
+        }
+    }
+
+    private fun decode(source:ImageDecoder.Source):Bitmap = ImageDecoder.decodeBitmap(source) { d,info,_->
+        d.allocator=ImageDecoder.ALLOCATOR_SOFTWARE
+        val w=info.size.width;val h=info.size.height
+        val factor=minOf(1f,1920f/w,1920f/h)
+        d.setTargetSize((w*factor).roundToInt().coerceAtLeast(1),(h*factor).roundToInt().coerceAtLeast(1))
+    }
+
+    private fun loadWallpaper() {
+        val generation=++wallpaperGeneration
+        val usePhoto=photo.exists() && !prefs.getBoolean("wallpaper_use_stock",false)
+        io.execute {
+            val source=try {if(usePhoto)decode(ImageDecoder.createSource(photo)) else BitmapFactory.decodeResource(resources,R.drawable.green_horizon)}
+            catch(e:Exception) {BitmapFactory.decodeResource(resources,R.drawable.green_horizon)}
+            if(source==null)return@execute
+            val art=HorizonArt.compose(source);source.recycle()
+            runOnUiThread {
+                if(isDestroyed || generation!=wallpaperGeneration) {art.image.recycle();art.glass.recycle();return@runOnUiThread}
+                wallpaperArt=art
+                backdrop.setImageBitmap(art.image)
+                (glassViews+gridGlass).forEach{it.invalidate()}
             }
-            photo.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG,92,it) }
-            bitmap.recycle(); wallpaper()
-        } catch(e:Exception) { toast("Ошибка загрузки фото") }
+        }
     }
-    private fun wallpaper() {
-        backdrop.setImageDrawable(null)
-        if(photo.exists()) try { backdrop.setImageDrawable(ImageDecoder.decodeDrawable(ImageDecoder.createSource(photo))) } catch(e:Exception) { toast("Ошибка фона") }
+
+    private fun vpnActive():Boolean = try {
+        val cm=getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        cm.allNetworks.any {cm.getNetworkCapabilities(it)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)==true}
+    } catch(e:Exception){false}
+    private val periodicVpn=object:Runnable {
+        override fun run() {
+            val value=vpnActive()
+            if(value!=vpnConnected){vpnConnected=value;vpnIcon?.invalidate()}
+            handler.postDelayed(this,2000)
+        }
     }
-    private fun toast(s:String) { Toast.makeText(this,s,Toast.LENGTH_SHORT).show() }
+    private val periodicWeather=object:Runnable {
+        override fun run(){refreshWeather();handler.postDelayed(this,900000)}
+    }
+    private fun refreshWeather(force:Boolean=false) {
+        val city=prefs.getString("weather_city","Москва").orEmpty()
+        val now=System.currentTimeMillis()
+        if(!force && city==weatherCityLoaded && now-weatherUpdated<900000)return
+        val request=++weatherRequest
+        weatherCity.text=city
+        if(city!=weatherCityLoaded) {weatherTemp.text="—°";weatherCondition.text="Загрузка…"}
+        // Cache is only shown for the same configured city.
+        if(prefs.getString("weather_cache_city",null)==city) {
+            weatherTemp.text=prefs.getString("weather_cache_temp","—°")
+            weatherCode=prefs.getInt("weather_cache_code",3)
+            weatherCondition.text=condition(weatherCode);weatherGlyph.invalidate()
+        }
+        network.execute {
+            fun json(url:String):org.json.JSONObject {
+                val c=java.net.URL(url).openConnection() as java.net.HttpURLConnection
+                c.connectTimeout=8000;c.readTimeout=8000
+                try {return org.json.JSONObject(c.inputStream.bufferedReader().use{it.readText()})}finally{c.disconnect()}
+            }
+            try {
+                val encoded=java.net.URLEncoder.encode(city,"UTF-8")
+                val place=json("https://geocoding-api.open-meteo.com/v1/search?name=$encoded&count=1&language=ru").getJSONArray("results").getJSONObject(0)
+                val lat=place.getDouble("latitude");val lon=place.getDouble("longitude")
+                val current=json("https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&current=temperature_2m,weather_code").getJSONObject("current")
+                val code=current.getInt("weather_code");val temp=current.getDouble("temperature_2m").roundToInt().toString()+"°"
+                runOnUiThread {
+                    if(request!=weatherRequest || isDestroyed)return@runOnUiThread
+                    weatherCityLoaded=city;weatherUpdated=System.currentTimeMillis();weatherCode=code
+                    weatherTemp.text=temp;weatherCondition.text=condition(code);weatherGlyph.invalidate()
+                    prefs.edit().putString("weather_cache_city",city).putString("weather_cache_temp",temp).putInt("weather_cache_code",code).apply()
+                }
+            } catch(e:Exception) {
+                runOnUiThread {
+                    if(request!=weatherRequest || isDestroyed)return@runOnUiThread
+                    weatherCondition.text=if(prefs.getString("weather_cache_city",null)==city)"Устарело" else "Нет данных"
+                }
+            }
+        }
+    }
+    private fun condition(code:Int)=when(code) {0->"Ясно";1,2,3->"Облачно";45,48->"Туман";in 71..77,85,86->"Снег";in 95..99->"Гроза";else->"Дождь"}
+
+    private fun weatherSettings() {
+        val field=EditText(this).apply {setSingleLine(true);setText(prefs.getString("weather_city","Москва"))}
+        AlertDialog.Builder(this).setTitle("Город для погоды").setView(field).setPositiveButton("Сохранить") {_,_->
+            val city=field.text.toString().trim()
+            if(city.isNotEmpty()){prefs.edit().putString("weather_city",city).apply();refreshWeather(true)}
+        }.setNegativeButton("Отмена",null).show()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if(::root.isInitialized && loadApps())rebuildGrid(if(allApps)focusAll else focusFav)
+        handler.removeCallbacks(periodicVpn);handler.post(periodicVpn)
+        handler.removeCallbacks(periodicWeather);handler.post(periodicWeather)
+    }
+    override fun onPause() {
+        handler.removeCallbacks(periodicVpn);handler.removeCallbacks(periodicWeather)
+        prefs.edit().putString("last_fav_focus",focusFav).putString("last_all_focus",focusAll).apply()
+        super.onPause()
+    }
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null);ring?.conceal()
+        io.shutdown();network.shutdownNow()
+        super.onDestroy()
+    }
+    private fun safeStart(intent:Intent) {try{startActivity(intent)}catch(e:Exception){toast("Недоступно")}}
+    private fun toast(s:String){Toast.makeText(this,s,Toast.LENGTH_SHORT).show()}
 }
