@@ -533,19 +533,20 @@ class MainActivity : Activity() {
 
     private fun wallpaperSettings() {
         val enabled=prefs.getBoolean("wallpaper_native_uhd",true)
-        val names=mutableListOf("Green Horizon — UHD", "Green Horizon — оригинал","Выбрать фотографию")
+        val names=mutableListOf("Alpine Mirror — UHD", "Green Horizon — UHD", "Green Horizon — оригинал","Выбрать фотографию")
         val hasPhoto=photo.exists()
         if(hasPhoto)names.add("Моя фотография")
         if(nativeBackdrop!=null)names.add(if(enabled) "UHD-поверхность: включена" else "UHD-поверхность: выключена")
         AlertDialog.Builder(this).setTitle("Фон").setItems(names.toTypedArray()) {_,i->
             when {
-                i==0 || i==1 -> {
+                i in 0..2 -> {
                     prefs.edit().putBoolean("wallpaper_use_stock",true)
-                        .putBoolean("wallpaper_stock_original",i==1).apply()
+                        .putString("wallpaper_stock_variant",listOf("alpine","green","original")[i])
+                        .putBoolean("wallpaper_stock_original",i==2).apply()
                     loadWallpaper()
                 }
-                i==2 -> pick()
-                hasPhoto && i==3 -> {prefs.edit().putBoolean("wallpaper_use_stock",false).apply();loadWallpaper()}
+                i==3 -> pick()
+                hasPhoto && i==4 -> {prefs.edit().putBoolean("wallpaper_use_stock",false).apply();loadWallpaper()}
                 else -> {
                     prefs.edit().putBoolean("wallpaper_native_uhd",!enabled).apply()
                     loadWallpaper()
@@ -605,14 +606,17 @@ class MainActivity : Activity() {
     private fun loadWallpaper() {
         val generation=++wallpaperGeneration
         val usePhoto=photo.exists() && !prefs.getBoolean("wallpaper_use_stock",false)
-        val original=prefs.getBoolean("wallpaper_stock_original",false)
+        val variant=prefs.getString("wallpaper_stock_variant",
+            if(prefs.getBoolean("wallpaper_stock_original",false))"original" else "alpine") ?: "alpine"
+        val original=variant=="original"
         val viewportWidth=p(1280)
         val wantNative=nativeBackdrop!=null && prefs.getBoolean("wallpaper_native_uhd",true) && (usePhoto || !original)
         val renderWidth=if(wantNative)nativeWidth else viewportWidth
         io.execute {
             fun stock(width:Int):Bitmap? {
                 val stockId=when {
-                    !original -> R.drawable.green_horizon_photo
+                    variant=="green" -> R.drawable.green_horizon_photo
+                    !original -> R.drawable.alpine_mirror
                     width<=1920 -> R.drawable.green_horizon_fhd
                     else -> R.drawable.green_horizon
                 }
