@@ -95,14 +95,20 @@ def select_home():
     # Launch once before asking RoleManager to select a just-installed package.
     home(explicit=True)
     assert home_component("-p", PACKAGE) == HOME
-    for attempt in range(4):
-        action = subprocess.run(["adb", "shell", "cmd", "package", "set-home-activity", "--user", "0", PACKAGE],
-                                capture_output=True, text=True)
-        if action.returncode == 0 and home_component() == HOME:
-            print("System default HOME verified", flush=True)
+    action = shell("cmd", "package", "set-home-activity", "--user", "0", PACKAGE)
+    current = home_component()
+    if current == HOME:
+        return True
+    # This test models a TV whose effective HOME is already GLASS. Some Google TV
+    # images give their built-in launcher a higher priority even after a successful role change.
+    # Only the disposable SDK emulator's stock package is eligible for fixture setup.
+    if current.split("/")[0] == "com.google.android.tvlauncher" and shell("getprop", "ro.kernel.qemu") == "1":
+        shell("pm", "disable-user", "--user", "0", "com.google.android.tvlauncher")
+        shell("cmd", "package", "set-home-activity", "--user", "0", PACKAGE)
+        if wait_for(lambda: home_component() == HOME):
+            print("System default HOME verified on the configured TV emulator", flush=True)
             return True
-        time.sleep(1)
-    print("System picker retained", home_component(), action.stdout, action.stderr, flush=True)
+    print("System picker retained", current, action, flush=True)
     return False
 
 
@@ -127,11 +133,24 @@ def check_wallpaper(reference):
 
 
 def open_picker():
-    key(4)  # HOME handles Back by selecting the remembered favorite.
-    key(19, 22, 22)
-    find(text="Быстрый запуск", focused="true")
-    key(23)
-    find(text="Быстрый запуск", **{"class": "android.widget.TextView"})
+    # Follow the focused element one remote press at a time. A television can
+    # enter D-pad mode on the first press after a document picker or a pointer.
+    for attempt in range(9):
+        nodes = ui()
+        tags = [(n.get("text") or n.get("content-desc") or "") for n in nodes.iter("node")
+                if n.get("focused") == "true"]
+        focused = tags[0] if tags else ""
+        if focused == "Быстрый запуск":
+            key(23)
+            find(**{"class": "android.widget.EditText"})
+            return
+        if focused in ("Избранное", "Все приложения"):
+            key(22)
+        elif focused in ("VPN", "Фон", "Настройки"):
+            key(20)
+        else:
+            key(19)
+    raise AssertionError("Quick launch not reachable with the D-pad")
 
 
 def main():
@@ -173,6 +192,7 @@ def main():
     open_picker()
     tap(**{"class": "android.widget.EditText"})
     shell("input", "text", "lampa")
+    key(66)  # IME search hands focus back to the filtered result list.
     find(text="Найдено: 1")
     tap(text="Lampa")
     wait_for(lambda: any("top.rootu.lampa/" in line for line in shell("dumpsys", "activity", "activities").splitlines()
@@ -197,6 +217,27 @@ def main():
     open_picker()
     find(text="Недавно открытые")
     find(text="Lampa")
+    key(4)
+    # A lower logical UI size on a higher-resolution display exercises the separate
+    # wallpaper surface used by the Xiaomi as well as the ordinary ImageView path above.
+    assert shell("getprop", "ro.kernel.qemu") == "1"
+    shell("wm", "size", "1280x720")
+    try:
+        shell("am", "force-stop", PACKAGE)
+        home(explicit=not system_home)
+        check_wallpaper(variant)
+        def uhd_surface():
+            return any("SurfaceView" in line and PACKAGE in line for line in
+                       shell("dumpsys", "SurfaceFlinger", "--list").splitlines())
+        wait_for(uhd_surface)
+        key(223)
+        time.sleep(1)
+        key(224)
+        shell("wm", "dismiss-keyguard")
+        check_wallpaper(variant)
+        print("Separate wallpaper surface and wake verified at 1280x720 on a 1920x1080 display", flush=True)
+    finally:
+        shell("wm", "size", "reset")
     assert home_component("-p", PACKAGE) == HOME
     if system_home:
         assert home_component() == HOME

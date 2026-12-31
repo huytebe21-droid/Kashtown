@@ -24,7 +24,7 @@ internal class QuickLaunch(
     private val field = EditText(host).apply {
         hint = "Название приложения"
         setSingleLine()
-        imeOptions = EditorInfo.IME_ACTION_SEARCH
+        imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
         id = View.generateViewId()
     }
     private val section = TextView(host).apply {

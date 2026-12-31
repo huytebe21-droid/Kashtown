@@ -389,7 +389,7 @@ class MainActivity : Activity() {
         wireDirections()
         val destination=if(tabFocus)tabs[if(allApps)1 else 0] else
             tileViews.firstOrNull {pkg(it.app)==preferred}?.view ?: tileViews.firstOrNull()?.view ?: tabs[if(allApps)1 else 0]
-        destination.requestFocus()
+        focusHomeView(destination)
         tileViews.firstOrNull {it.view.hasFocus()}?.let { item ->
             ring?.move(item.cx,item.cy,item.side,item.corner);reveal(item)
         }
@@ -406,6 +406,17 @@ class MainActivity : Activity() {
             val max=(grid.height-scroll.height).coerceAtLeast(0)
             val target=when {top<current ->top;bottom>current+scroll.height -> bottom-scroll.height;else->current}.coerceIn(0,max)
             if(target!=current)scroll.smoothScrollTo(0,target)
+        }
+    }
+
+    private fun focusHomeView(view: View) {
+        if (view.isInTouchMode) view.requestFocusFromTouch() else view.requestFocus()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && tabs.isNotEmpty() && currentFocus == null && picker == null) {
+            focusHomeView(rememberedTile() ?: tabs[if (allApps) 1 else 0])
         }
     }
 
@@ -588,7 +599,7 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         if(moving!=null) {moving=null;toast("Перемещение отменено")}
         else if(allApps) {allApps=false;rebuildGrid(focusFav)}
-        else (rememberedTile() ?: tabs[0]).requestFocus()
+        else focusHomeView(rememberedTile() ?: tabs[0])
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -597,7 +608,7 @@ class MainActivity : Activity() {
             moving = null
             picker?.dismiss()
             if (allApps) { allApps = false; rebuildGrid(focusFav) }
-            else (rememberedTile() ?: tabs[0]).requestFocus()
+            else focusHomeView(rememberedTile() ?: tabs[0])
         }
     }
 
@@ -666,7 +677,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun loadWallpaper() {
+    private fun loadWallpaper(keepFrame: Boolean = false) {
         val generation=++wallpaperGeneration
         val usePhoto=photo.exists() && !prefs.getBoolean("wallpaper_use_stock",false)
         val variant=prefs.getString("wallpaper_stock_variant",
@@ -681,7 +692,7 @@ class MainActivity : Activity() {
         nativeImage = null
         needsDetail = false
         val quick = cached ?: if (!usePhoto) WallpaperPreview.stock(this,variant) else null
-        if (quick != null || wallpaperArt == null) {
+        if (!keepFrame && (quick != null || wallpaperArt == null)) {
             backdrop.setImageDrawable(quick ?: GradientDrawable(GradientDrawable.Orientation.TL_BR,
                 intArrayOf(0xFF293841.toInt(), 0xFF101922.toInt())))
         }
@@ -808,7 +819,7 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         stopped = false
-        if (needsDetail) loadWallpaper() else nativeImage?.let { nativeBackdrop?.present(it) }
+        if (needsDetail) loadWallpaper(keepFrame = true) else nativeImage?.let { nativeBackdrop?.present(it) }
     }
     override fun onStop() {
         stopped = true
