@@ -249,13 +249,19 @@ class MainActivity : Activity() {
                 importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 scaleType=ImageView.ScaleType.FIT_CENTER
                 val key=pkg(app)
-                val icon=icons[key] ?: try {LogoArt.load(this@MainActivity,app).also{icons[key]=it}}
-                    catch(e:Exception) {null}
-                if(icon!=null) {
+                fun texture():Bitmap? {
                     val cacheKey=key to rasterSide
-                    val texture=rasterIcons[cacheKey] ?: IconRaster.render(icon,rasterSide).also{rasterIcons[cacheKey]=it}
-                    setImageBitmap(texture)
-                } else setImageDrawable(app.loadIcon(packageManager))
+                    return rasterIcons[cacheKey] ?: try {
+                        val icon=icons[key] ?: LogoArt.load(this@MainActivity,app).also{icons[key]=it}
+                        IconRaster.render(icon,rasterSide).also{rasterIcons[cacheKey]=it}
+                    } catch(e:Exception) {null}
+                }
+                val vector=BrandArtwork.create(this@MainActivity,key){texture()}
+                if(vector!=null)setImageDrawable(vector)
+                else {
+                    val bitmap=texture()
+                    if(bitmap!=null)setImageBitmap(bitmap) else setImageDrawable(app.loadIcon(packageManager))
+                }
                 (drawable as? android.graphics.drawable.BitmapDrawable)?.apply {isFilterBitmap=true;setDither(true)}
                 colorFilter=LogoArt.filters[0]
             }
