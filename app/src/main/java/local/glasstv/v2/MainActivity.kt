@@ -69,7 +69,7 @@ class MainActivity : Activity() {
         val body=LinearLayout(this).apply {
             orientation=LinearLayout.VERTICAL
             setPadding(p(64),p(42),p(64),p(42))
-            clipChildren=false; clipToPadding=false
+            clipChildren=true; clipToPadding=true
         }
         root.addView(body,FrameLayout.LayoutParams(-1,-1))
         val header=LinearLayout(this).apply { gravity=Gravity.CENTER_VERTICAL }
@@ -88,14 +88,14 @@ class MainActivity : Activity() {
         control(header,"VPN") { val a=apps.firstOrNull { it.activityInfo.packageName=="com.happproxy" }; if(a!=null) launch(a) else toast("Happ не найден") }
         control(header,"Фон") { pick() }
         control(header,"Настройки") { settings() }
-        val scroll=ScrollView(this).apply { isFocusable=false; isVerticalScrollBarEnabled=false; clipToPadding=false }
+        val scroll=ScrollView(this).apply { isFocusable=false; isVerticalScrollBarEnabled=false; clipChildren=true; clipToPadding=true }
         body.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
-        val grid=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; clipChildren=false; clipToPadding=false; setPadding(0,p(16),0,p(16)) }
+        val grid=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; clipChildren=false; clipToPadding=false; setPadding(0,p(24),0,p(24)) }
         scroll.addView(grid)
-        val side=p(174)
+        val side=p(154)
         apps.chunked(cols).forEach { group ->
             val row=LinearLayout(this).apply { clipChildren=false; clipToPadding=false }
-            grid.addView(row,LinearLayout.LayoutParams(-1,p(252)))
+            grid.addView(row,LinearLayout.LayoutParams(-1,p(218)))
             group.forEach { app ->
                 val tile=LinearLayout(this).apply {
                     id=View.generateViewId(); orientation=LinearLayout.VERTICAL; gravity=Gravity.TOP or Gravity.CENTER_HORIZONTAL
@@ -105,7 +105,7 @@ class MainActivity : Activity() {
                 row.addView(tile,LinearLayout.LayoutParams(0,-1,1f))
                 val box=FrameLayout(this).apply { background=glass(false) }
                 tile.addView(box,LinearLayout.LayoutParams(side,side))
-                box.addView(ImageView(this).apply { setImageDrawable(app.loadIcon(packageManager)); scaleType=ImageView.ScaleType.FIT_CENTER },FrameLayout.LayoutParams(p(112),p(112),Gravity.CENTER))
+                box.addView(ImageView(this).apply { setImageDrawable(app.loadIcon(packageManager)); scaleType=ImageView.ScaleType.FIT_CENTER },FrameLayout.LayoutParams(p(100),p(100),Gravity.CENTER))
                 tile.addView(label(app.loadLabel(packageManager),23).apply { setPadding(p(6),p(12),p(6),0) },LinearLayout.LayoutParams(-1,-2))
                 tile.setOnFocusChangeListener { v,f ->
                     box.background=glass(f)
@@ -135,8 +135,47 @@ class MainActivity : Activity() {
         (tiles.getOrNull(index) ?: tiles.firstOrNull() ?: controls.first()).requestFocus()
     }
     private fun control(parent:LinearLayout,name:String,action:()->Unit) {
-        val v=label(name,25).apply { id=View.generateViewId(); isFocusable=true; isClickable=true; background=glass(false) }
-        parent.addView(v,LinearLayout.LayoutParams(p(174),p(68)).apply { leftMargin=p(16) })
+        val v=object: View(this) {
+            private val pen=android.graphics.Paint(3)
+            override fun onDraw(c:android.graphics.Canvas) {
+                super.onDraw(c)
+                c.save()
+                c.translate(width/2f,height/2f)
+                c.scale(width/48f,height/48f)
+                pen.color=Color.WHITE
+                pen.style=android.graphics.Paint.Style.STROKE
+                pen.strokeWidth=1.8f
+                pen.strokeCap=android.graphics.Paint.Cap.ROUND
+                pen.strokeJoin=android.graphics.Paint.Join.ROUND
+                val path=android.graphics.Path()
+                when(name) {
+                    "VPN" -> {
+                        path.moveTo(0f,-12f); path.lineTo(10f,-8f); path.lineTo(9f,3f)
+                        path.quadTo(7f,9f,0f,13f); path.quadTo(-7f,9f,-9f,3f)
+                        path.lineTo(-10f,-8f); path.close(); c.drawPath(path,pen)
+                        c.drawLine(-4f,0f,-1f,3f,pen); c.drawLine(-1f,3f,5f,-4f,pen)
+                    }
+                    "Фон" -> {
+                        c.drawRoundRect(-12f,-10f,12f,10f,3f,3f,pen)
+                        c.drawCircle(5f,-4f,2f,pen)
+                        path.moveTo(-11f,6f); path.lineTo(-4f,-2f); path.lineTo(2f,5f)
+                        path.lineTo(6f,1f); path.lineTo(11f,7f); c.drawPath(path,pen)
+                    }
+                    else -> {
+                        for(i in 0 until 32) {
+                            val a=i*Math.PI/16
+                            val r=if(i%4==0 || i%4==3) 9.5 else 12.0
+                            val x=(kotlin.math.cos(a)*r).toFloat()
+                            val y=(kotlin.math.sin(a)*r).toFloat()
+                            if(i==0) path.moveTo(x,y) else path.lineTo(x,y)
+                        }
+                        path.close(); c.drawPath(path,pen); c.drawCircle(0f,0f,4f,pen)
+                    }
+                }
+                c.restore()
+            }
+        }.apply { id=View.generateViewId(); isFocusable=true; isClickable=true; contentDescription=name; background=glass(false) }
+        parent.addView(v,LinearLayout.LayoutParams(p(76),p(76)).apply { leftMargin=p(16) })
         v.setOnFocusChangeListener { _,f -> v.background=glass(f) }
         v.setOnClickListener { action() }; controls.add(v)
     }
