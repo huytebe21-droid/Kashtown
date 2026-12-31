@@ -38,7 +38,8 @@ jobs:
             chmod 600 "$HOME/.android/debug.keystore"
             echo "GLASS_SIGNING=stable" >> "$GITHUB_ENV"
           else
-            echo "::warning::Permanent signing secrets missing; this is a temporary test build."
+            echo "::error::Permanent signing secrets missing."
+            exit 1
             echo "GLASS_SIGNING=temporary" >> "$GITHUB_ENV"
           fi
 
