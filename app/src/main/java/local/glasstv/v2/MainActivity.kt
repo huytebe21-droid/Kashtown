@@ -218,15 +218,16 @@ class MainActivity : Activity() {
                 val symbol=appSymbol(app)
                 box.addView(symbol,FrameLayout.LayoutParams(p(100),p(100),Gravity.CENTER))
                 tile.addView(label(app.loadLabel(packageManager),23).apply { setPadding(p(6),p(12),p(6),0) },LinearLayout.LayoutParams(-1,-2))
+                var colorAnimator:android.animation.ValueAnimator?=null
                 tile.setOnFocusChangeListener { v,f ->
                     box.background=glass(f)
                     val from=(symbol.tag as? Float) ?: 0f
-                    (symbol.getTag(android.R.id.custom) as? android.animation.ValueAnimator)?.cancel()
+                    colorAnimator?.cancel()
                     val animator=android.animation.ValueAnimator.ofFloat(from,if(f) 1f else 0f).apply {
                         duration=300
                         addUpdateListener { val sat=it.animatedValue as Float; symbol.tag=sat; symbol.colorFilter=android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix().apply { setSaturation(sat) }) }
                     }
-                    symbol.setTag(android.R.id.custom,animator); animator.start()
+                    colorAnimator=animator; animator.start()
                     if(f) box.post { if(v.hasFocus()) followFocus(box,root) } else if(focusTarget===box) { box.post { if(focusTarget===box && !v.hasFocus()) { focusTarget=null; focusFrame.visibility=View.INVISIBLE } } }
                     v.animate().scaleX(if(f) 1.025f else 1f).scaleY(if(f) 1.07f else 1f).setDuration(if(f) 350 else 400).setInterpolator(android.view.animation.OvershootInterpolator(1.3f)).start()
                     v.translationZ=if(f) p(8).toFloat() else 0f
